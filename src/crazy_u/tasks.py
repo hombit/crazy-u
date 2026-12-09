@@ -4,8 +4,9 @@ One task = one chunk of one model on one OpSim, written to its own parquet file:
 
     <output_dir>/<model>/<opsim>/chunk-<NNNNN>.parquet
 
-Every file carries explicit ``model``, ``opsim``, ``chunk`` and globally unique
-``object_id`` columns, so all outputs can be concatenated or read as one dataset.
+Every file carries explicit ``model``, ``is_uv_anomaly`` (True for the UV-modified "*"
+populations), ``opsim``, ``chunk`` and ``object_id`` (unique within model and OpSim)
+columns, so all outputs can be concatenated or read as one dataset.
 Seeds come from a SeedSequence keyed by (base_seed, model, opsim, chunk): results do not
 depend on how tasks are scheduled, and re-running a single task reproduces it exactly.
 """
@@ -32,6 +33,13 @@ def _name_key(name):
 
 @dataclass(frozen=True)
 class Task:
+    """One chunk of one model on one OpSim: everything a worker needs, and nothing it must share.
+
+    ``object_id = chunk * chunk_size + id`` is unique within (model, opsim) as long as
+    chunk_size is not changed between runs into the same output directory (the run manifest
+    enforces this). With ``drop_empty_rows`` some ids are missing, which is fine.
+    """
+
     model: str
     opsim: str
     chunk: int
@@ -113,6 +121,7 @@ def run_task(task, overwrite=False):
 
     results["object_id"] = np.int64(task.chunk) * task.chunk_size + np.asarray(results["id"], dtype=np.int64)
     results["model"] = task.model
+    results["is_uv_anomaly"] = get_model(task.model).is_uv_anomaly
     results["opsim"] = task.opsim
     results["chunk"] = np.int32(task.chunk)
 

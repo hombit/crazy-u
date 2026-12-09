@@ -1,0 +1,68 @@
+"""Unit and scale checks of model parameters: peak absolute magnitudes in physical ranges."""
+
+import numpy as np
+import pytest
+from astropy.cosmology import Planck18
+
+
+@pytest.fixture(scope="module")
+def passbands():
+    from lightcurvelynx.astro_utils.passbands import PassbandGroup
+
+    return PassbandGroup.from_preset("LSST")
+
+
+def _peak_abs_mag(model, passbands, band, phases, z):
+    times = phases * (1 + z)
+    state = model.sample_parameters(num_samples=1)
+    flux = model.evaluate_bandfluxes(passbands, times, np.full(len(times), band), state)
+    return 31.4 - 2.5 * np.log10(np.max(flux)) - Planck18.distmod(z).value + 2.5 * np.log10(1 + z)
+
+
+def _mid_prior(name):
+    """PRIORS[name] with every distribution replaced by the middle of its range."""
+    from crazy_u.models import PRIORS
+
+    out = {}
+    for key, value in PRIORS[name].items():
+        if isinstance(value, tuple):
+            dist, kw = value
+            assert dist == "uniform", key
+            value = 0.5 * (kw["low"] + kw["high"])
+        out[key] = value
+    return out
+
+
+@pytest.mark.parametrize(
+    "source,priors,mag_range",
+    [
+        # redback units: radius in 1e13 cm, v_shock in km/s (Rsun and 1e4 km/s gave M ~ -7).
+        ("shockcooling_sapirwaxman_and_arnett", "shockcooling_sapirwaxman_and_arnett", (-18.5, -15.5)),
+        ("shock_cooling", "unnova_shock_cooling", (-13.0, -10.0)),
+    ],
+)
+def test_redback_peak_abs_mag(passbands, source, priors, mag_range):
+    from lightcurvelynx.models.redback_models import RedbackWrapperModel
+
+    z = 0.02
+    model = RedbackWrapperModel(
+        source, parameters={**_mid_prior(priors), "redshift": z}, t0=0.0, ra=0.0, dec=0.0,
+        phase_bounds=(1e-3, None), node_label="source",
+    )
+    mag = _peak_abs_mag(model, passbands, "g", np.linspace(0.1, 60.0, 120), z)
+    assert mag_range[0] < mag < mag_range[1]
+
+
+def test_lfbot_independent_of_first_time(passbands):
+    """The LFBOT energy ODE must not restart from zero at the first requested time."""
+    from crazy_u.lfbot import FixedLFBOTModel
+
+    model = FixedLFBOTModel(
+        t0=0.0, ra=0.0, dec=0.0, redshift=0.05, cosmology=Planck18, WR_mass=20.0, BH_mass=10.0, node_label="s"
+    )
+    state = model.sample_parameters(num_samples=1)
+    full = np.concatenate([np.geomspace(0.01, 1.0, 10), np.arange(2.0, 40.0, 2.0)])
+    late = full[full >= 10.0]
+    flux_full = model.evaluate_bandfluxes(passbands, full, np.full(len(full), "g"), state)
+    flux_late = model.evaluate_bandfluxes(passbands, late, np.full(len(late), "g"), state)
+    np.testing.assert_allclose(flux_late, flux_full[full >= 10.0], rtol=1e-3)

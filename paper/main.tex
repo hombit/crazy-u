@@ -101,12 +101,20 @@ blackbody would overpredict the UV of a line-blanketed SN~Ia. Ordinary SNe~II us
 UV-extended spectrophotometric templates of \citet{Vincenzi2019}. Shock-cooling SNe~II
 use the \citet{Sapir2017} model with Arnett-like nickel heating. Failed supernovae
 (``unnovae'') use a weak shock-cooling transient \citep{Piro2021} scaled to the
-breakout luminosities of \citet{Piro2013}. Luminous fast blue optical transients
+breakout luminosities of \citet{Piro2013}, with 0.3--3\,$M_\odot$ ejected; they peak at
+$M\approx-10.5$ to $-12$ within a week, and the model has no flux after 30\,d
+\todo{model the long cool plateau}. Luminous fast blue optical transients
 (LFBOTs) follow the Wolf--Rayet--black-hole merger model of \citet{Metzger2022}. The
 public implementation scales the photospheric flux with $R$ rather than $R^2$, and we
-use the corrected $\pi R^2 B_\nu/d^2$. Tidal disruption events (TDEs) and SLSNe use
-analytic models from \textsc{redback} \citep{Sarin2024}; the SLSN model is the magnetar
-model with a UV cutoff of \citet{Nicholl2017}. Stellar flares use a modified-blackbody
+use the corrected $\pi R^2 B_\nu/d^2$. Its engine-energy equation is integrated from
+the merger time rather than from the first requested time, so light curves do not depend
+on the cadence. Tidal disruption events (TDEs) and SLSNe use
+analytic models from \textsc{redback} \citep{Sarin2024}. The TDE model is a
+$t^{-5/3}$ fallback luminosity with diffusion, radiated by a blackbody photosphere whose
+temperature does not fall below $T_\mathrm{floor}$; optical TDEs stay hot
+\citep{vanVelzen2021}, so we draw $T_\mathrm{floor}$ from 1.5--$3.5\times10^4$\,K and do
+not suppress the UV. The SLSN model is the magnetar model with a UV cutoff of
+\citet{Nicholl2017}. Stellar flares use a modified-blackbody
 spectrum with a Balmer jump, with flare temperatures and Balmer-jump ratios from
 \citet{Kowalski2013}, and the time profile of \citet{TovarMendoza2022}. AGN will be
 modeled with multiband damped random walks \citep{Yu2026}. All population parameters
@@ -284,12 +292,12 @@ SN Ia (cross-check) & Arnett \citep{Arnett1982}, UV cutoff at 3000\,\AA & none &
 $\star$ SN Ia, companion & \citet{Kasen2010} (planned) & built in & first $\sim$10\,d & as parent & 0.3\\
 SN II & V19 templates \citep{Vincenzi2019} & none & --- & SFR & 0.15\\
 $\star$ SN II, shock cooling & \citet{Sapir2017} + Arnett & built in & first 1--5\,d & as parent & 0.15\\
-$\star$ Unnova & weak shock cooling \citep{Piro2013,Piro2021} & $-1\,u$ & 10 to 365 & as parent & 0.15\\
+$\star$ Unnova & weak shock cooling \citep{Piro2013,Piro2021}, $M\approx-10.5$ to $-12$ & $-1\,u$ & 10 to 365 & as parent & 0.03\\
 LFBOT & \citet{Metzger2022} (flux corrected) & none & --- & SFR & 0.4\\
 $\star$ LFBOT, minute flares & LFBOT & $+4\,u$, 10 windows of 2--20\,min & 5 to 100 & as parent & 0.4\\
 $\star$ LFBOT, late plateau & LFBOT + hot blackbody, $T_\mathrm{p}=3$--$5\times10^4$\,K & additive & $\ge700$ & as parent & 0.4\\
-TDE & \textsc{redback} analytic \citep{Sarin2024} & none & --- & constant & 0.4\\
-$\star$ TDE, UV-bright & TDE & $+1\,u$ & 0 to 220 & as parent & 0.4\\
+TDE & \textsc{redback} analytic \citep{Sarin2024}, $T_\mathrm{floor}=1.5$--$3.5\times10^4$\,K & none & --- & constant & 0.6\\
+$\star$ TDE, UV-bright & TDE & $+1\,u$ & 0 to 220 & as parent & 0.6\\
 SLSN & magnetar, UV cutoff 2000--4000\,\AA\ \citep{Nicholl2017} & built in & --- & SFR & 1.0\\
 M-dwarf flare & \citet{Kowalski2013}; \citet{TovarMendoza2022} & built in & minutes & --- & Galactic\\
 $\star$ L-dwarf flare & same, $T_\star=1800$--2400\,K \citep{Schmidt2016} & built in & minutes & --- & Galactic\\

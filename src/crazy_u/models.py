@@ -4,9 +4,13 @@ A model is registered as a factory ``factory(survey) -> lightcurvelynx model``. 
 inside the worker, so nothing heavy is pickled; they get the SurveyInfo to draw t0 within the
 survey span and (RA, Dec) within its footprint. Each registration also records:
 
-* ``rate_class``: the class in crazy_u.rates whose redshift distribution and rate it uses;
-* ``rate_fraction``: 1 for ordinary classes, rates.TWIN_FRACTION for "*" twins;
+* ``rate_class``: the class in crazy_u.rates whose redshift distribution it uses;
+* ``twin_of``: the parent of a "*" twin, whose count it takes a fraction of (see cli.resolve_counts);
+* ``is_uv_anomaly``: whether the population is a UV anomaly ("*"), written to every output row;
+  True for all twins and for classes that are UV anomalies by themselves (SLSNe);
 * ``simulate_kwargs``: model-specific simulate_lightcurves arguments (time windows).
+
+Counts are not modelled here: they come from the run config.
 
 The plan (models, UV changes, phase windows, decisions) is on the plan page linked in the
 README. All population priors in PRIORS are placeholders to be replaced by literature values.
@@ -19,24 +23,24 @@ from typing import Callable
 
 import numpy as np
 
-from crazy_u.rates import TWIN_FRACTION
-
-
 @dataclass(frozen=True)
 class ModelSpec:
     name: str
     factory: Callable
     rate_class: str | None = None
-    rate_fraction: float = 1.0
     twin_of: str | None = None
+    is_uv_anomaly: bool = False
     simulate_kwargs: dict = field(default_factory=dict)
 
 
 MODELS: dict[str, ModelSpec] = {}
 
 
-def register_model(name, *, rate_class=None, twin_of=None, **simulate_kwargs):
-    """Decorator registering a model factory; ``twin_of`` marks a "*" twin at 1% of its parent."""
+def register_model(name, *, rate_class=None, twin_of=None, is_uv_anomaly=None, **simulate_kwargs):
+    """Decorator registering a model factory.
+
+    ``twin_of`` marks a "*" twin of another model; ``is_uv_anomaly`` defaults to whether it is one.
+    """
 
     def decorator(factory):
         if name in MODELS:
@@ -45,8 +49,8 @@ def register_model(name, *, rate_class=None, twin_of=None, **simulate_kwargs):
             name=name,
             factory=factory,
             rate_class=rate_class,
-            rate_fraction=TWIN_FRACTION if twin_of else 1.0,
             twin_of=twin_of,
+            is_uv_anomaly=twin_of is not None if is_uv_anomaly is None else is_uv_anomaly,
             simulate_kwargs=simulate_kwargs,
         )
         return factory
@@ -55,6 +59,7 @@ def register_model(name, *, rate_class=None, twin_of=None, **simulate_kwargs):
 
 
 def get_model(name):
+    """The registered ModelSpec of a model name."""
     try:
         return MODELS[name]
     except KeyError:
@@ -79,9 +84,13 @@ PRIORS = {
         "line_width": 500.0,
     },
     "shockcooling_sapirwaxman_and_arnett": {  # RSG progenitor
-        "radius": ("uniform", dict(low=300.0, high=1000.0)),  # Rsun (check redback units)
+        # redback units: radius in 1e13 cm, v_shock in km/s. 2.1-7.0e13 cm = 300-1000 Rsun (RSGs).
+        # v_shock is also the Arnett ejecta and photosphere velocity: 2000-5000 km/s covers
+        # v_s* ~ 0.6-1.6 x 10^8.5 cm/s of Sapir & Waxman (2017) RSG fits and SN II photospheric
+        # velocities; with 1e13 cm radii it gives SN II-like peaks, M ~ -16 to -18.
+        "radius": ("uniform", dict(low=2.1, high=7.0)),  # 1e13 cm
         "m_env": ("uniform", dict(low=3.0, high=10.0)),
-        "v_shock": ("uniform", dict(low=0.5, high=1.5)),  # 1e4 km/s (check redback units)
+        "v_shock": ("uniform", dict(low=2000.0, high=5000.0)),  # km/s
         "f_rho": ("uniform", dict(low=0.5, high=1.5)),
         "f_nickel": ("uniform", dict(low=0.002, high=0.01)),
         "mej": ("uniform", dict(low=8.0, high=15.0)),
@@ -92,7 +101,10 @@ PRIORS = {
     "unnova_shock_cooling": {  # weak breakout, Piro (2013) scale: 1e40-41 erg/s, ~1e4 K
         "log10_energy": ("uniform", dict(low=47.0, high=48.0)),
         "log10_radius": ("uniform", dict(low=13.3, high=13.7)),
-        "log10_mass": ("uniform", dict(low=0.0, high=1.0)),
+        # Units: erg, cm, Msun (log10). Ejected envelope 0.3-3 Msun (Piro 2013; Lovegrove &
+        # Woosley 2013 eject ~1 Msun): peak M ~ -10.5 to -12, so z_max is 0.03 (rates.py).
+        # Note redback's shock_cooling grid ends at 30 d (observer): no flux after that.
+        "log10_mass": ("uniform", dict(low=-0.5, high=0.5)),
         "nn": 10.0,
         "delta": 1.1,
     },
@@ -105,7 +117,13 @@ PRIORS = {
         "vej": ("uniform", dict(low=5000.0, high=15000.0)),
         "kappa": 0.34,
         "kappa_gamma": 10.0,
-        "temperature_floor": 15000.0,
+        # With TemperatureFloor the floor sets T for most of the flare. Optical TDEs stay hot,
+        # T_bb ~ 1.5-4e4 K (van Velzen et al. 2021; Hammerstein et al. 2023), not ~1e4 K.
+        "temperature_floor": ("uniform", dict(low=15000.0, high=35000.0)),  # K
+        # redback's CutoffBlackbody default (3000 A rest, the SLSN line-blanketing cutoff) would
+        # suppress the TDE UV; optical TDE UV spectra are close to blackbody (e.g. van Velzen
+        # et al. 2021), so the cutoff is moved blueward of anything LSST sees at z <= 0.4.
+        "cutoff_wavelength": 1000.0,  # Angstrom, rest
     },
     "slsn": {
         "p0": ("uniform", dict(low=1.0, high=5.0)),  # ms
@@ -223,7 +241,7 @@ def _salt3(survey):
     x1 = NumpyRandomFunc("normal", loc=0.0, scale=1.0)
     c = NumpyRandomFunc("normal", loc=0.0, scale=0.1)
     x0 = X0FromDistMod(
-        distmod=DistModFromRedshift(redshift, H0=70.0, Omega_m=0.3),
+        distmod=DistModFromRedshift(redshift, H0=67.66, Omega_m=0.30966),  # Planck18, as elsewhere
         x1=x1,
         c=c,
         alpha=0.14,
@@ -336,12 +354,12 @@ def sn_ii_shock_cooling(survey):
     )
 
 
-@register_model("unnova", rate_class="sn_ii", twin_of="sn_ii", obs_time_window_offset=(1e-3, 400.0))
+@register_model("unnova", rate_class="unnova", twin_of="sn_ii", obs_time_window_offset=(1e-3, 400.0))
 def unnova(survey):
     """* Failed SN: weak breakout (Piro 2013 scale), -1u at rest 10-365 d."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
-    model = _redback(survey, "shock_cooling", "sn_ii", "unnova_shock_cooling", "unnova", t0_before=30.0)
+    model = _redback(survey, "shock_cooling", "unnova", "unnova_shock_cooling", "unnova", t0_before=30.0)
     return add_rest_uv_mag_effect(model, 1.0, uv_phase_start=10.0, uv_phase_end=365.0)
 
 
@@ -492,7 +510,7 @@ def clagn(survey):
 # --------------------------------------------------------------------------------------
 # SLSNe (UV-weird by themselves; no twin)
 # --------------------------------------------------------------------------------------
-@register_model("slsn", rate_class="slsn", obs_time_window_offset=(1e-3, 1000.0))
+@register_model("slsn", rate_class="slsn", is_uv_anomaly=True, obs_time_window_offset=(1e-3, 1000.0))
 def slsn(survey):
     """SLSN, redback magnetar model with cutoff blackbody; rest cutoff 2000-4000 A."""
     return _redback(survey, "slsn", "slsn", "slsn", "slsn", t0_before=100.0)

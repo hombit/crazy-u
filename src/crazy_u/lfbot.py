@@ -3,6 +3,11 @@
 lightcurvelynx 0.8.3 LFBOTModel.compute_sed scales each blackbody by pi * (R * cm^2) / d^2,
 i.e. by R instead of R^2, making LFBOTs ~10^14 times (~36 mag) too faint (peak M ~ +16
 instead of ~ -20). This subclass uses R^2. Remove once fixed upstream.
+
+It also fixes the start of the energy ODE: LFBOTModel._fbot_luminosity integrates from the
+first requested time with zero thermal energy, so the light curve depended on when the first
+observation happened (starting at 10 d instead of 0.01 d made it up to ~6 mag fainter at
+20-40 d). Here the integration always starts at _ODE_START_S after t0.
 """
 
 import numpy as np
@@ -12,7 +17,19 @@ from lightcurvelynx.astro_utils.black_body import eval_blackbody_aa_k
 from lightcurvelynx.models.lfbot_model import LFBOTModel
 
 
+_ODE_START_S = 10.0  # rest-frame seconds after t0; the engine output before that is negligible
+
+
 class FixedLFBOTModel(LFBOTModel):
+    def _fbot_luminosity(self, times, state):
+        # The parent integrates over [times[0], times[-1]] from zero energy at times[0]: prepend
+        # a fixed early start (and append the maximum, in case times are unsorted), then drop them.
+        times = np.asarray(times, dtype=float)
+        start = 0.5 * min(times.min(), _ODE_START_S)
+        grid = np.concatenate([[start], times, [times.max()]])
+        radii, lums = super()._fbot_luminosity(grid, state)
+        return [r[1:-1] for r in radii], [lum[1:-1] for lum in lums]
+
     def compute_sed(self, times, wavelengths, graph_state):
         params = self.get_local_params(graph_state)
         seconds = np.asarray(times - params["t0"]) * 86400.0
