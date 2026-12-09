@@ -8,8 +8,11 @@ with R0 the local rate, f(z) its evolution, (1+z) the time dilation of the rate,
 duration in the observer frame and Omega the survey area. The redshift distribution of the
 events is the integrand normalised to one.
 
-Local rates are placeholders until verified (see the plan page): the SN Ia, CCSN, SN II
-fraction and SLSN values are standard literature numbers not yet re-checked here.
+Rates are not used for the number of simulated objects: counts are set in the run config to give
+enough events for the anomaly-detection analysis. They only set the shape of the redshift
+distribution, which is truncated at zmax: roughly where the class's peak still reaches u ~ 23.5
+in a single LSST visit. Beyond that the u band would see nothing, and the anomaly is invisible by
+construction. Local rate values are standard literature numbers, not re-checked here.
 """
 
 from dataclasses import dataclass
@@ -49,11 +52,11 @@ class RateSpec:
 _CCSN = 1.01e-4  # Perley et al. 2020 (verify)
 
 RATES = {
-    "sn_ia": RateSpec(2.35e-5, power_law_1p5, 1.0, reference="Perley+2020 (verify)"),
-    "sn_ii": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.6, reference="0.7 x CCSN, Perley+2020 (verify)"),
-    "lfbot": RateSpec(1e-3 * _CCSN, madau_dickinson_sfr, 1.0, reference="<~0.1% of CCSN, Ho+2023 (unverified)"),
-    "tde": RateSpec(3.2e-7, constant, 1.5, reference="Yao+2023"),
-    "slsn": RateSpec(3.5e-8, madau_dickinson_sfr, 3.5, reference="Frohmaier+2021 (verify)"),
+    "sn_ia": RateSpec(2.35e-5, power_law_1p5, 0.3, reference="Perley+2020 (verify)"),
+    "sn_ii": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.15, reference="0.7 x CCSN, Perley+2020 (verify)"),
+    "lfbot": RateSpec(1e-3 * _CCSN, madau_dickinson_sfr, 0.4, reference="<~0.1% of CCSN, Ho+2023 (unverified)"),
+    "tde": RateSpec(3.2e-7, constant, 0.4, reference="Yao+2023"),
+    "slsn": RateSpec(3.5e-8, madau_dickinson_sfr, 1.0, reference="Frohmaier+2021 (verify)"),
 }
 
 # Fraction of the parent rate used for every UV-modified ("*") twin.

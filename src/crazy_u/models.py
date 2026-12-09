@@ -430,14 +430,14 @@ def _flare(survey, *, temp, radius_rsun, amplitude, distance_pc, label):
     )
 
 
-@register_model("mdwarf_flare", obs_time_window_offset=(-1.0, 1.0))
+@register_model("mdwarf_flare", obs_time_window_offset=(-1.0, 1.0), drop_empty_rows=True)
 def mdwarf_flare(survey):
     """M-dwarf flare with Kowalski et al. (2013) flare temperature and Balmer jump."""
     return _flare(survey, temp=(2800.0, 3800.0), radius_rsun=(0.1, 0.5), amplitude=(0.3, 1.0),
                   distance_pc=(10.0, 1000.0), label="mdwarf")
 
 
-@register_model("ldwarf_flare", twin_of="mdwarf_flare", obs_time_window_offset=(-1.0, 1.0))
+@register_model("ldwarf_flare", twin_of="mdwarf_flare", obs_time_window_offset=(-1.0, 1.0), drop_empty_rows=True)
 def ldwarf_flare(survey):
     """* L-dwarf flare: cooler, smaller star and a larger amplitude prior."""
     return _flare(survey, temp=(1800.0, 2400.0), radius_rsun=(0.08, 0.12), amplitude=(3.0, 1.5),

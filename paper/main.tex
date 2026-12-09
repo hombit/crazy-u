@@ -76,15 +76,17 @@ using the default LSST passbands and a Poisson flux-noise model computed from th
 sky brightness, seeing and exposure time. Each population is placed uniformly over the
 footprint of the survey simulation, with event times $t_0$ uniform over the survey span
 (extended before its start by the model's rise time). Every population is simulated on
-all four survey simulations. We pair ordinary classes, simulated at their volumetric
-rates (Appendix~\ref{app:rates}), with \emph{UV-modified twins}: copies of a parent
-class whose rest-frame ultraviolet emission is changed in a controlled way
-(Appendix~\ref{app:uv}). Each twin is simulated at 1\% of its parent's rate, so it is
-rare by construction, and its light curve differs from the parent's only through the
+all four survey simulations. We pair ordinary classes with \emph{UV-modified twins}:
+copies of a parent class whose rest-frame ultraviolet emission is changed in a controlled
+way (Appendix~\ref{app:uv}). We do not simulate realistic event numbers. The number of
+objects per class is chosen to give enough events for the anomaly-detection analysis, and
+redshifts follow a rate-shaped distribution truncated where the class is still detectable
+in \textit{u} (Appendix~\ref{app:rates}). Each twin has 1\% of its parent's number of
+objects, so it is rare by construction, and its light curve differs from the parent's only through the
 UV change. Some twins instead use a different physical model whose UV behavior is
 built in (e.g.\ shock cooling). Superluminous supernovae (SLSNe) are simulated as a
-single class at their own rate, because they are UV-distinct by themselves. All models,
-their UV changes and rates are listed in Table~\ref{tab:models}. Random numbers are
+single class, because they are UV-distinct by themselves. All models, their UV changes
+and redshift ranges are listed in Table~\ref{tab:models}. Random numbers are
 seeded per model, survey simulation and subset of objects. The populations are
 therefore reproducible and independent of how the work is scheduled. Distances and
 volumes use the \citet{Planck2020} cosmology, and every extragalactic model includes
@@ -145,34 +147,44 @@ pairs, rolling) matter for which populations; limitations.}
 
 \appendix
 
-\section{Rates and redshift distributions}\label{app:rates}
+\section{Numbers of objects and redshift distributions}\label{app:rates}
 
-For an extragalactic class with local volumetric rate $R_0$ (events\,Mpc$^{-3}$\,yr$^{-1}$
-in the rest frame) and redshift evolution $f(z)$, the expected number of events in a
-survey of solid angle $\Omega$ and observer-frame duration $T$ is
+We are interested in how a survey strategy changes the detectability of an anomaly, not in
+how many anomalies a survey would find. We therefore do not simulate realistic numbers of
+events. The number of objects of each ordinary class is set per survey simulation in the
+run configuration to give enough events for the analysis ($10^3$--$2\times10^3$ for test
+runs and $10^5$--$2\times10^5$ for production runs), and every UV-modified twin has 1\% of
+its parent's number.
+
+Redshifts do follow the shape of a volumetric rate. For a class with redshift evolution
+$f(z)$ of its local rate, the number of events per unit redshift seen in a survey of fixed
+observer-frame duration is
 \begin{equation}
-N = \frac{\Omega}{4\pi}\,T \int_{z_\mathrm{min}}^{z_\mathrm{max}}
-\frac{R_0 f(z)}{1+z}\,\frac{dV_c}{dz}\,dz ,
+\frac{dN}{dz} \propto \frac{f(z)}{1+z}\,\frac{dV_c}{dz} ,
 \label{eq:rate}
 \end{equation}
-where $dV_c/dz$ is the full-sky comoving volume element and the factor $1+z$ accounts for
-cosmological time dilation of the rate. The redshifts of simulated events are drawn from
-the integrand of Eq.~(\ref{eq:rate}), normalized to unit integral, with
-$z_\mathrm{min}=0.001$. We use three shapes for $f(z)$: the cosmic star-formation
-history,
+where $dV_c/dz$ is the comoving volume element and the factor $1+z$ accounts for
+cosmological time dilation of the rate. Simulated redshifts are drawn from
+Eq.~(\ref{eq:rate}), normalized to unit integral on $z_\mathrm{min}<z<z_\mathrm{max}$, with
+$z_\mathrm{min}=0.001$. We use three shapes for $f(z)$: the cosmic star-formation history,
 \begin{equation}
 f_\mathrm{SFR}(z) = \frac{(1+z)^{2.7}}{1+[(1+z)/2.9]^{5.6}}\,\bigl[1+(1/2.9)^{5.6}\bigr],
 \end{equation}
 \citep[][normalized to unity at $z=0$]{Madau2014}, for core-collapse supernovae,
-LFBOTs and SLSNe; $f(z)=(1+z)^{1.5}$ for SNe~Ia; and a constant for TDEs. The local
-rates and $z_\mathrm{max}$ are given in Table~\ref{tab:models}. The SN~Ia and
-core-collapse rates are from \citet{Perley2020}, with SNe~II taken as 70\% of
-core-collapse supernovae. The LFBOT rate is $\lesssim0.1\%$ of the core-collapse rate
-\citep{Ho2023rate}. The TDE rate is from \citet{Yao2023} and the SLSN rate from
-\citet{Frohmaier2021}. These values and the $f(z)$ shapes are placeholders still to be
-verified \todo{verify rates}. Stellar flares are not volumetric; their rate is set from
-the surface density of \citet{Kowalski2009}. Every UV-modified twin has 1\% of its
-parent's rate and the same redshift distribution.
+LFBOTs and SLSNe; $f(z)=(1+z)^{1.5}$ for SNe~Ia; and a constant for TDEs.
+
+The upper limit $z_\mathrm{max}$ is not the depth of the survey for the class as a whole.
+It is roughly the redshift where the class's peak, at the rest-frame wavelengths that fall
+into the observed \textit{u} band, still reaches $u\approx23.5$, the depth of a single
+LSST visit (Table~\ref{tab:models}). Beyond it a UV anomaly is invisible in \textit{u} by
+construction, and simulating such objects would only dilute the sample. With volume-weighted
+redshifts up to the full survey depth, fewer than 6\% of the objects in a test run had a
+single $5\sigma$ \textit{u} detection; with these limits, 10--25\% do.
+
+Stellar flares are Galactic and have no redshift. Flare peak times are drawn uniformly over
+the survey, and a flare is kept only if a visit falls within $\pm1$\,d of its peak. About
+13\% of flares pass this cut in the baseline strategy, so the number of flares in the
+configuration counts drawn flares, not kept ones.
 
 \section{UV modifications}\label{app:uv}
 
@@ -244,34 +256,34 @@ $z=1.6$, $\approx0.6$--0.8 at $z=2.5$--3, and zero by $z\approx3.5$.
 
 \begin{table*}[ht!]
 \centering
-\caption{Simulated populations. A star marks UV-modified twins (1\% of the parent rate).
-Rates are local volumetric rates (Mpc$^{-3}$\,yr$^{-1}$) with the evolution of
-Appendix~\ref{app:rates}. Windows are rest-frame days from $t_0$ (explosion,
+\caption{Simulated populations. A star marks UV-modified twins (1\% of the parent's
+number of objects). Redshifts follow the rate shape $f(z)$ of Appendix~\ref{app:rates},
+truncated at $z_\mathrm{max}$. Windows are rest-frame days from $t_0$ (explosion,
 disruption or merger time, except B-band maximum for SALT3). ``$+X\,u$'' means $X$\,mag
 brighter blueward of the Balmer limit, unless noted. Parameter priors are placeholders.}
 \label{tab:models}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{llllll}
 \hline
-Class & Base model & UV change & Window & Rate & $z_\mathrm{max}$\\
+Class & Base model & UV change & Window & $f(z)$ & $z_\mathrm{max}$\\
 \hline
-SN Ia & SALT3 \citep{Kenworthy2021} & none & --- & $2.35\times10^{-5}$ & 1.0\\
-$\star$ SN Ia, early UV & SALT3 & $+2\,u$ & $-18$ to $-15$ & 1\% of SN Ia & 1.0\\
-SN Ia (cross-check) & Arnett \citep{Arnett1982}, UV cutoff at 3000\,\AA & none & --- & $2.35\times10^{-5}$ & 1.0\\
-$\star$ SN Ia, companion & \citet{Kasen2010} (planned) & built in & first $\sim$10\,d & 1\% of SN Ia & 1.0\\
-SN II & V19 templates \citep{Vincenzi2019} & none & --- & $7.1\times10^{-5}$ & 0.6\\
-$\star$ SN II, shock cooling & \citet{Sapir2017} + Arnett & built in & first 1--5\,d & 1\% of SN II & 0.6\\
-$\star$ Unnova & weak shock cooling \citep{Piro2013,Piro2021} & $-1\,u$ & 10 to 365 & 1\% of SN II & 0.6\\
-LFBOT & \citet{Metzger2022} (flux corrected) & none & --- & $1.0\times10^{-7}$ & 1.0\\
-$\star$ LFBOT, minute flares & LFBOT & $+4\,u$, 10 windows of 2--20\,min & 5 to 100 & 1\% of LFBOT & 1.0\\
-$\star$ LFBOT, late plateau & LFBOT + hot blackbody, $T_\mathrm{p}=3$--$5\times10^4$\,K & additive & $\ge700$ & 1\% of LFBOT & 1.0\\
-TDE & \textsc{redback} analytic \citep{Sarin2024} & none & --- & $3.2\times10^{-7}$ & 1.5\\
-$\star$ TDE, UV-bright & TDE & $+1\,u$ & 0 to 220 & 1\% of TDE & 1.5\\
-SLSN & magnetar, UV cutoff 2000--4000\,\AA\ \citep{Nicholl2017} & built in & --- & $3.5\times10^{-8}$ & 3.5\\
-M-dwarf flare & \citet{Kowalski2013}; \citet{TovarMendoza2022} & built in & minutes & \citet{Kowalski2009} & Galactic\\
-$\star$ L-dwarf flare & same, $T_\star=1800$--2400\,K \citep{Schmidt2016} & built in & minutes & 1\% of M-dwarf & Galactic\\
+SN Ia & SALT3 \citep{Kenworthy2021} & none & --- & $(1+z)^{1.5}$ & 0.3\\
+$\star$ SN Ia, early UV & SALT3 & $+2\,u$ & $-18$ to $-15$ & as parent & 0.3\\
+SN Ia (cross-check) & Arnett \citep{Arnett1982}, UV cutoff at 3000\,\AA & none & --- & $(1+z)^{1.5}$ & 0.3\\
+$\star$ SN Ia, companion & \citet{Kasen2010} (planned) & built in & first $\sim$10\,d & as parent & 0.3\\
+SN II & V19 templates \citep{Vincenzi2019} & none & --- & SFR & 0.15\\
+$\star$ SN II, shock cooling & \citet{Sapir2017} + Arnett & built in & first 1--5\,d & as parent & 0.15\\
+$\star$ Unnova & weak shock cooling \citep{Piro2013,Piro2021} & $-1\,u$ & 10 to 365 & as parent & 0.15\\
+LFBOT & \citet{Metzger2022} (flux corrected) & none & --- & SFR & 0.4\\
+$\star$ LFBOT, minute flares & LFBOT & $+4\,u$, 10 windows of 2--20\,min & 5 to 100 & as parent & 0.4\\
+$\star$ LFBOT, late plateau & LFBOT + hot blackbody, $T_\mathrm{p}=3$--$5\times10^4$\,K & additive & $\ge700$ & as parent & 0.4\\
+TDE & \textsc{redback} analytic \citep{Sarin2024} & none & --- & constant & 0.4\\
+$\star$ TDE, UV-bright & TDE & $+1\,u$ & 0 to 220 & as parent & 0.4\\
+SLSN & magnetar, UV cutoff 2000--4000\,\AA\ \citep{Nicholl2017} & built in & --- & SFR & 1.0\\
+M-dwarf flare & \citet{Kowalski2013}; \citet{TovarMendoza2022} & built in & minutes & --- & Galactic\\
+$\star$ L-dwarf flare & same, $T_\star=1800$--2400\,K \citep{Schmidt2016} & built in & minutes & --- & Galactic\\
 AGN & damped random walk \citep[][planned]{Yu2026} & none & --- & \todo{QLF} & ---\\
-$\star$ Changing-look AGN & AGN (planned) & $+1$\,mag, observed \textit{u} only & 1--3\,yr, random start & 1\% of AGN & ---\\
+$\star$ Changing-look AGN & AGN (planned) & $+1$\,mag, observed \textit{u} only & 1--3\,yr, random start & as parent & ---\\
 \hline
 \end{tabular}}
 \end{table*}

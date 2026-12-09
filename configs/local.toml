@@ -21,7 +21,8 @@ num_samples = 1000
 [models.lfbot]
 num_samples = 1000
 [models.mdwarf_flare]
-num_samples = 1000
+# Drawn flares; only the ~13% with a visit within +-1 d are kept (drop_empty_rows).
+num_samples = 10000
 [models.tde]
 num_samples = 1000
 [models.slsn]
