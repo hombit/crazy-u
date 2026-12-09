@@ -47,7 +47,7 @@ def _monitor(client, stop, interval):
 
 @contextmanager
 def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None, monitor_interval=60,
-                allowed_failures=10):
+                allowed_failures=10, wait_for_workers_timeout=6 * 3600):
     """A dask Client for a LocalCluster or any dask-jobqueue cluster class.
 
     Parameters
@@ -60,10 +60,14 @@ def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None, mo
     scale : dict, optional
         Passed to cluster.scale(), e.g. {"jobs": 10}.
     adapt : dict, optional
-        Passed to cluster.adapt(), e.g. {"minimum_jobs": 0, "maximum_jobs": 50}.
+        Passed to cluster.adapt(), e.g. {"minimum_jobs": 0, "maximum_jobs": 50}. With joblib,
+        prefer a fixed scale: joblib keeps only a few tasks queued, so adapt does not grow the
+        cluster much.
     monitor_interval : float
         Seconds between log lines with the number of workers and nodes and worker memory;
         0 disables them.
+    wait_for_workers_timeout : float
+        Seconds to wait for the first worker before giving up (Slurm queue time).
     allowed_failures : int
         How many worker deaths (e.g. out of memory, or a Slurm job ending) a task may cause
         before dask gives up on it. Dask's default of 3 is low for many short Slurm jobs.
@@ -97,6 +101,10 @@ def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None, mo
 
     with cluster_obj, Client(cluster_obj) as client:
         logger.info("Dask dashboard: %s", client.dashboard_link)
+        # joblib's dask backend fails if there is no worker within seconds; Slurm worker jobs may
+        # wait in the queue much longer, so wait for the first one here.
+        logger.info(f"Waiting up to {wait_for_workers_timeout} s for the first worker")
+        client.wait_for_workers(1, timeout=wait_for_workers_timeout)
         stop = threading.Event()
         if monitor_interval:
             threading.Thread(target=_monitor, args=(client, stop, monitor_interval), daemon=True).start()
@@ -130,7 +138,9 @@ def run_tasks(tasks, *, backend="loky", n_jobs=1, overwrite=False, dask=None):
         with parallel_config(backend="loky", n_jobs=n_jobs):
             results = _collect(Parallel(return_as="generator_unordered")(calls), len(tasks))
     elif backend == "dask":
-        with dask_client(**(dask or {})), parallel_config(backend="dask", n_jobs=n_jobs):
+        # joblib's own default is to give up after 10 s without workers: far too short for Slurm.
+        with dask_client(**(dask or {})), parallel_config(backend="dask", n_jobs=n_jobs,
+                                                          wait_for_workers_timeout=6 * 3600):
             results = _collect(Parallel(return_as="generator_unordered")(calls), len(tasks))
     else:
         raise ValueError(f"Unknown backend {backend!r}")
