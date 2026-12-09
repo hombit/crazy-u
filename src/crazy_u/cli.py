@@ -60,21 +60,46 @@ def code_hash():
     return digest.hexdigest()[:16]
 
 
+def environment():
+    """Versions needed to reproduce a run: key packages and, if available, the git commit."""
+    import platform
+    import subprocess
+    from importlib.metadata import PackageNotFoundError, version
+
+    env = {"python": platform.python_version()}
+    for package in ("crazy-u", "lightcurvelynx", "redback", "sncosmo", "numpy", "scipy", "astropy"):
+        try:
+            env[package] = version(package)
+        except PackageNotFoundError:
+            env[package] = None
+    try:
+        root = Path(__file__).parent
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "."], cwd=root, capture_output=True, text=True)
+        env["git_commit"] = commit.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
+    except (OSError, subprocess.CalledProcessError):
+        env["git_commit"] = None
+    return env
+
+
 def check_manifest(output_dir, manifest, force=False):
     """Refuse to resume into output_dir if its finished chunks came from other code or settings.
 
     Resuming skips existing chunks, so without this check a run after a model fix would
     silently mix old and new outputs. New models may be added to an existing output_dir;
-    the code, seed, chunk size and the counts of models already there must match.
+    the code, seed, chunk size, simulation package versions and the counts of models already
+    there must match. The manifest also records the git commit and other versions, so the
+    run can be reproduced: same code, versions and config give identical outputs.
     The manifest is (re)written with the union of the counts.
     """
     path = Path(output_dir) / "manifest.json"
     if path.exists():
         old = json.loads(path.read_text())
+        keys = ("code_hash", "seed", "chunk_size", "lightcurvelynx", "redback", "sncosmo")
         problems = [
-            f"{key}: {old.get(key)!r} in {path}, now {manifest[key]!r}"
-            for key in ("code_hash", "seed", "chunk_size")
-            if old.get(key) != manifest[key]
+            f"{key}: {old.get(key)!r} in {path}, now {manifest.get(key)!r}"
+            for key in keys
+            if key in manifest and old.get(key) != manifest[key]
         ]
         problems += [
             f"{name}: {old['counts'][name]} objects in {path}, now {n}"
@@ -148,6 +173,7 @@ def cmd_run(config, args):
         "seed": run.get("seed", 0),
         "chunk_size": run.get("chunk_size", 10_000),
         "counts": counts,
+        **environment(),
     }
     check_manifest(config["output_dir"], manifest, force=args.overwrite or args.force_resume)
     for name, n in counts.items():
