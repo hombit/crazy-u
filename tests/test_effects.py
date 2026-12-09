@@ -126,3 +126,34 @@ def test_default_cutoff_is_balmer():
     waves = np.array([3700.0, edge - 50.0, edge + 50.0])
     ratio = modified.evaluate_sed(np.array([1.0]), waves) / plain.evaluate_sed(np.array([1.0]), waves)
     np.testing.assert_allclose(ratio[0], [10**0.4, 10**0.4, 1.0])
+
+
+def test_flare_windows_reproducible_and_applied():
+    from crazy_u.effects import RestUVFlaresEffect
+
+    kw = dict(seed=123, n=5, phase_start=5.0, phase_end=100.0, duration_min=0.01, duration_max=0.02)
+    s1, e1 = RestUVFlaresEffect.flare_windows(**kw)
+    s2, e2 = RestUVFlaresEffect.flare_windows(**kw)
+    np.testing.assert_array_equal(s1, s2)
+    assert np.all((e1 - s1 >= 0.01) & (e1 - s1 <= 0.02))
+
+    effect = RestUVFlaresEffect(-4.0, 123, uv_n_flares=5)
+    times = np.array([0.5 * (s1[0] + e1[0]), e1.max() + 1.0])  # inside the first flare, after all
+    out = effect.apply(
+        np.ones((2, 2)), times=times, wavelengths=np.array([3000.0, 5000.0]), uv_delta_mag=-4.0,
+        uv_flare_seed=123, uv_n_flares=5, uv_flare_phase_start=5.0, uv_flare_phase_end=100.0,
+        uv_flare_duration_min=0.01, uv_flare_duration_max=0.02, redshift=0.0, t0=0.0,
+    )
+    np.testing.assert_allclose(out, [[10**1.6, 1.0], [1.0, 1.0]])
+
+
+def test_band_step():
+    from crazy_u.effects import ObsBandStepEffect
+
+    effect = ObsBandStepEffect(-1.0, 100.0, 50.0)
+    times = np.array([90.0, 120.0, 120.0, 200.0])
+    filters = np.array(["u", "u", "g", "u"])
+    out = effect.apply_bandflux(
+        np.ones(4), times=times, filters=filters, step_delta_mag=-1.0, step_start=100.0, step_duration=50.0
+    )
+    np.testing.assert_allclose(out, [1.0, 10**0.4, 1.0, 1.0])
