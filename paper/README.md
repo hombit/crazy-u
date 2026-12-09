@@ -11,6 +11,15 @@ latexmk -pdf main.tex   # TeX Live 2026 ships AASTeX 7.0.1 (aastex701.cls, aasjo
 latexmk -c              # clean
 ```
 
+The PDF is not committed. CI (`.github/workflows/paper.yml`) builds it on every push to `main`
+that touches `paper/`, and stores it as the `paper-pdf` artifact of the run. To get the latest one:
+
+```sh
+gh run download -R hombit/crazy-u -n paper-pdf   # newest successful run
+```
+
+Or open the latest "Paper PDF" run on the repository's Actions page and download `paper-pdf`.
+
 ## Status (2026-12-09)
 
 - Skeleton written: abstract, introduction (numbers only from `../literature_review_uv_u_band.md`),
