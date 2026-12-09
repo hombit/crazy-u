@@ -1,8 +1,12 @@
+%% NOTE: this draft deliberately exceeds the RNAAS word and figure/table limits:
+%% the Methods and appendices document the simulation in full for now and will be
+%% condensed before submission.
 %% RNAAS draft. AASTeX v7.0.1 (the version shipped with TeX Live 2026) has no
 %% dedicated RNAAS class option (v6.3.1 had [RNAAS]); RNAAS accepts any AASTeX
 %% layout. TODO: confirm the preferred template with the current AAS guidelines.
 \documentclass[linenumbers]{aastex701}
 
+\usepackage{amsmath}
 \newcommand{\lynx}{\textsc{LightCurveLynx}}
 \newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 
@@ -67,15 +71,43 @@ the Rubin simulation archive.\footnote{\url{https://s3df.slac.stanford.edu/data/
 \todo{Describe how each alternative differs from the baseline, from the v5.3 release
 notes, and tabulate per-run \textit{u}-band visit statistics.}
 
-\textbf{Light curves.} We simulate populations with \lynx\ \citep{Dai2026,Kubica2026}
-using the default LSST passbands and noise model. Each population is drawn uniformly
-over the survey footprint and in time, and every (model, survey simulation, chunk)
-combination is an independent, reproducibly seeded task, so the same populations are
-compared across cadences. The current models are an M-dwarf flare model with a
-Balmer-jump spectral component and a luminous fast blue optical transient model
-following \citet{Metzger2022}. \todo{Final model list, priors and rates, chosen from our
-literature review; add a population of common transients and variables as the
-``normal'' background.}
+\textbf{Simulation design.} Light curves are simulated with \lynx\ \citep{Dai2026,Kubica2026}
+using the default LSST passbands and a Poisson flux-noise model computed from the OpSim
+sky brightness, seeing and exposure time. Each population is placed uniformly over the
+footprint of the survey simulation, with event times $t_0$ uniform over the survey span
+(extended before its start by the model's rise time). Every population is simulated on
+all four survey simulations. We pair ordinary classes, simulated at their volumetric
+rates (Appendix~\ref{app:rates}), with \emph{UV-modified twins}: copies of a parent
+class whose rest-frame ultraviolet emission is changed in a controlled way
+(Appendix~\ref{app:uv}). Each twin is simulated at 1\% of its parent's rate, so it is
+rare by construction, and its light curve differs from the parent's only through the
+UV change. Some twins instead use a different physical model whose UV behavior is
+built in (e.g.\ shock cooling). Superluminous supernovae (SLSNe) are simulated as a
+single class at their own rate, because they are UV-distinct by themselves. All models,
+their UV changes and rates are listed in Table~\ref{tab:models}. Random numbers are
+seeded per model, survey simulation and subset of objects. The populations are
+therefore reproducible and independent of how the work is scheduled. Distances and
+volumes use the \citet{Planck2020} cosmology, and every extragalactic model includes
+mean intergalactic absorption (Appendix~\ref{app:igm}).
+
+\textbf{Physical models.} Type~Ia supernovae (SNe~Ia) use SALT3 \citep{Kenworthy2021}
+and, as a physics-based cross-check, an \citet{Arnett1982} model. The Arnett model's
+blackbody is suppressed blueward of 3000\,\AA, following \citet{Nicholl2017}: a pure
+blackbody would overpredict the UV of a line-blanketed SN~Ia. Ordinary SNe~II use the
+UV-extended spectrophotometric templates of \citet{Vincenzi2019}. Shock-cooling SNe~II
+use the \citet{Sapir2017} model with Arnett-like nickel heating. Failed supernovae
+(``unnovae'') use a weak shock-cooling transient \citep{Piro2021} scaled to the
+breakout luminosities of \citet{Piro2013}. Luminous fast blue optical transients
+(LFBOTs) follow the Wolf--Rayet--black-hole merger model of \citet{Metzger2022}. The
+public implementation scales the photospheric flux with $R$ rather than $R^2$, and we
+use the corrected $\pi R^2 B_\nu/d^2$. Tidal disruption events (TDEs) and SLSNe use
+analytic models from \textsc{redback} \citep{Sarin2024}; the SLSN model is the magnetar
+model with a UV cutoff of \citet{Nicholl2017}. Stellar flares use a modified-blackbody
+spectrum with a Balmer jump, with flare temperatures and Balmer-jump ratios from
+\citet{Kowalski2013}, and the time profile of \citet{TovarMendoza2022}. AGN will be
+modeled with multiband damped random walks \citep{Yu2026}. All population parameters
+are currently placeholders, to be replaced by literature distributions
+\todo{priors}.
 
 \textbf{Anomaly detection.} \todo{Choose the method.} We plan two options:
 (i)~an Isolation Forest on light-curve features, as used for supernova and ZTF
@@ -109,6 +141,140 @@ pairs, rolling) matter for which populations; limitations.}
 \end{acknowledgments}
 
 \software{\lynx\ \citep{Dai2026,Kubica2026}, joblib, Dask, dask-jobqueue}
+
+
+\appendix
+
+\section{Rates and redshift distributions}\label{app:rates}
+
+For an extragalactic class with local volumetric rate $R_0$ (events\,Mpc$^{-3}$\,yr$^{-1}$
+in the rest frame) and redshift evolution $f(z)$, the expected number of events in a
+survey of solid angle $\Omega$ and observer-frame duration $T$ is
+\begin{equation}
+N = \frac{\Omega}{4\pi}\,T \int_{z_\mathrm{min}}^{z_\mathrm{max}}
+\frac{R_0 f(z)}{1+z}\,\frac{dV_c}{dz}\,dz ,
+\label{eq:rate}
+\end{equation}
+where $dV_c/dz$ is the full-sky comoving volume element and the factor $1+z$ accounts for
+cosmological time dilation of the rate. The redshifts of simulated events are drawn from
+the integrand of Eq.~(\ref{eq:rate}), normalized to unit integral, with
+$z_\mathrm{min}=0.001$. We use three shapes for $f(z)$: the cosmic star-formation
+history,
+\begin{equation}
+f_\mathrm{SFR}(z) = \frac{(1+z)^{2.7}}{1+[(1+z)/2.9]^{5.6}}\,\bigl[1+(1/2.9)^{5.6}\bigr],
+\end{equation}
+\citep[][normalized to unity at $z=0$]{Madau2014}, for core-collapse supernovae,
+LFBOTs and SLSNe; $f(z)=(1+z)^{1.5}$ for SNe~Ia; and a constant for TDEs. The local
+rates and $z_\mathrm{max}$ are given in Table~\ref{tab:models}. The SN~Ia and
+core-collapse rates are from \citet{Perley2020}, with SNe~II taken as 70\% of
+core-collapse supernovae. The LFBOT rate is $\lesssim0.1\%$ of the core-collapse rate
+\citep{Ho2023rate}. The TDE rate is from \citet{Yao2023} and the SLSN rate from
+\citet{Frohmaier2021}. These values and the $f(z)$ shapes are placeholders still to be
+verified \todo{verify rates}. Stellar flares are not volumetric; their rate is set from
+the surface density of \citet{Kowalski2009}. Every UV-modified twin has 1\% of its
+parent's rate and the same redshift distribution.
+
+\section{UV modifications}\label{app:uv}
+
+\textbf{Rest-frame UV change.} A UV-modified twin multiplies the parent's spectral
+energy distribution by
+\begin{equation}
+F_\lambda^\mathrm{new}(t,\lambda) = F_\lambda(t,\lambda)\times
+\begin{cases}
+10^{-0.4\,\Delta m} & \lambda_\mathrm{rest}<\lambda_\mathrm{cut}\ \text{and}\
+\phi_\mathrm{start}\le\phi\le\phi_\mathrm{end},\\
+1 & \text{otherwise,}
+\end{cases}
+\label{eq:uv}
+\end{equation}
+where $\lambda_\mathrm{cut}=3646$\,\AA\ is the Balmer limit and $\phi$ is the rest-frame
+phase in days since $t_0$. Negative $\Delta m$ adds UV flux. We quote changes as
+``$+X\,u$'', meaning $X$ magnitudes brighter in the UV ($\Delta m=-X$). The factor is a
+boxcar: constant blueward of the cutoff and inside the window, so its shape is set
+entirely by $(\Delta m,\lambda_\mathrm{cut},\phi_\mathrm{start},\phi_\mathrm{end})$.
+Each of these can be fixed or drawn per object. Equation~(\ref{eq:uv}) is defined in
+the rest frame. For models evaluated directly in the observer frame, the observed
+wavelengths and times are converted first,
+\begin{equation}
+\lambda_\mathrm{rest}=\frac{\lambda_\mathrm{obs}}{1+z},\qquad
+\phi=\frac{t-t_0}{1+z},
+\end{equation}
+so the cutoff appears at $(1+z)\,\lambda_\mathrm{cut}$ and the window lasts $1+z$ times
+longer in observed days. The Balmer limit fills the whole \textit{u} band from
+$z\approx0.1$, and the change starts to reach \textit{g} at $z\gtrsim0.3$.
+
+\textbf{Short flares.} For repeated short UV flares (Table~\ref{tab:models}), the single
+window of Eq.~(\ref{eq:uv}) is replaced by $N_\mathrm{fl}$ windows per object. Their
+start phases are uniform in $[\phi_\mathrm{start},\phi_\mathrm{end}]$ and their
+durations uniform in $[\delta_\mathrm{min},\delta_\mathrm{max}]$. The windows are drawn
+from a per-object random seed, which is itself a sampled parameter, so that every
+evaluation of one object sees the same flares.
+
+\textbf{Observer-frame \textit{u}-band step.} For changing-look AGN the change is applied
+to the observed \textit{u}-band flux only: it is multiplied by $10^{-0.4\Delta m}$ while
+$t_\mathrm{s}\le t\le t_\mathrm{s}+\Delta t$, with the start $t_\mathrm{s}$ uniform over
+the survey and $\Delta t$ uniform in 1--3\,yr.
+
+\textbf{Additive plateau.} A late UV plateau cannot be produced by
+Eq.~(\ref{eq:uv}) acting on a transient that has already faded. It is modeled as an
+additional, constant blackbody of temperature $T_\mathrm{p}$ and bolometric luminosity
+$L_\mathrm{p}$, of radius $R_\mathrm{p}=[L_\mathrm{p}/(4\pi\sigma_\mathrm{SB}T_\mathrm{p}^4)]^{1/2}$.
+It is switched on at rest phase $\phi_\mathrm{on}$ and summed with the transient's
+flux. We use $\phi_\mathrm{on}=700$\,d, motivated by the source seen at the position
+of AT2018cow 2--3\,yr after the explosion \citep{Sun2022}.
+
+\section{Intergalactic absorption}\label{app:igm}
+
+Extragalactic models include the mean Lyman-series line blanketing of \citet{Madau1995}.
+The transmission at observed wavelength $\lambda_\mathrm{obs}$ is
+$\exp[-\sum_j\tau_j(\lambda_\mathrm{obs})]$, with
+\begin{equation}
+\tau_j(\lambda_\mathrm{obs}) = A_j\left(\frac{\lambda_\mathrm{obs}}{\lambda_j}\right)^{3.46}
+\quad\text{for}\quad \lambda_\mathrm{obs}<(1+z)\,\lambda_j ,
+\end{equation}
+and $(\lambda_j, A_j)$ = (1215.67\,\AA, $3.6\times10^{-3}$), (1025.72\,\AA,
+$1.7\times10^{-3}$), (972.54\,\AA, $1.2\times10^{-3}$) and (949.74\,\AA,
+$9.3\times10^{-4}$) for Ly$\alpha$ to Ly$\delta$. Below the Lyman limit,
+$\lambda_\mathrm{obs}<(1+z)\,911.75$\,\AA, the transmission is set to zero instead of
+using Madau's photoelectric term. Only the mean is used, with no variation between
+sightlines. In the \textit{u} band (3500--3700\,\AA) the transmission is $\approx1$ at
+$z=1.6$, $\approx0.6$--0.8 at $z=2.5$--3, and zero by $z\approx3.5$.
+
+\section{Model list}\label{app:models}
+
+\begin{table*}[ht!]
+\centering
+\caption{Simulated populations. A star marks UV-modified twins (1\% of the parent rate).
+Rates are local volumetric rates (Mpc$^{-3}$\,yr$^{-1}$) with the evolution of
+Appendix~\ref{app:rates}. Windows are rest-frame days from $t_0$ (explosion,
+disruption or merger time, except B-band maximum for SALT3). ``$+X\,u$'' means $X$\,mag
+brighter blueward of the Balmer limit, unless noted. Parameter priors are placeholders.}
+\label{tab:models}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llllll}
+\hline
+Class & Base model & UV change & Window & Rate & $z_\mathrm{max}$\\
+\hline
+SN Ia & SALT3 \citep{Kenworthy2021} & none & --- & $2.35\times10^{-5}$ & 1.0\\
+$\star$ SN Ia, early UV & SALT3 & $+2\,u$ & $-18$ to $-15$ & 1\% of SN Ia & 1.0\\
+SN Ia (cross-check) & Arnett \citep{Arnett1982}, UV cutoff at 3000\,\AA & none & --- & $2.35\times10^{-5}$ & 1.0\\
+$\star$ SN Ia, companion & \citet{Kasen2010} (planned) & built in & first $\sim$10\,d & 1\% of SN Ia & 1.0\\
+SN II & V19 templates \citep{Vincenzi2019} & none & --- & $7.1\times10^{-5}$ & 0.6\\
+$\star$ SN II, shock cooling & \citet{Sapir2017} + Arnett & built in & first 1--5\,d & 1\% of SN II & 0.6\\
+$\star$ Unnova & weak shock cooling \citep{Piro2013,Piro2021} & $-1\,u$ & 10 to 365 & 1\% of SN II & 0.6\\
+LFBOT & \citet{Metzger2022} (flux corrected) & none & --- & $1.0\times10^{-7}$ & 1.0\\
+$\star$ LFBOT, minute flares & LFBOT & $+4\,u$, 10 windows of 2--20\,min & 5 to 100 & 1\% of LFBOT & 1.0\\
+$\star$ LFBOT, late plateau & LFBOT + hot blackbody, $T_\mathrm{p}=3$--$5\times10^4$\,K & additive & $\ge700$ & 1\% of LFBOT & 1.0\\
+TDE & \textsc{redback} analytic \citep{Sarin2024} & none & --- & $3.2\times10^{-7}$ & 1.5\\
+$\star$ TDE, UV-bright & TDE & $+1\,u$ & 0 to 220 & 1\% of TDE & 1.5\\
+SLSN & magnetar, UV cutoff 2000--4000\,\AA\ \citep{Nicholl2017} & built in & --- & $3.5\times10^{-8}$ & 3.5\\
+M-dwarf flare & \citet{Kowalski2013}; \citet{TovarMendoza2022} & built in & minutes & \citet{Kowalski2009} & Galactic\\
+$\star$ L-dwarf flare & same, $T_\star=1800$--2400\,K \citep{Schmidt2016} & built in & minutes & 1\% of M-dwarf & Galactic\\
+AGN & damped random walk \citep[][planned]{Yu2026} & none & --- & \todo{QLF} & ---\\
+$\star$ Changing-look AGN & AGN (planned) & $+1$\,mag, observed \textit{u} only & 1--3\,yr, random start & 1\% of AGN & ---\\
+\hline
+\end{tabular}}
+\end{table*}
 
 \bibliography{refs}{}
 \bibliographystyle{aasjournalv7}
