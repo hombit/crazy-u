@@ -58,6 +58,18 @@ def register_model(name, *, rate_class=None, twin_of=None, is_uv_anomaly=None, *
     return decorator
 
 
+def prefetch_model_data():
+    """Download the sncosmo model data the models use, once, before workers start.
+
+    sncosmo fetches sources into its cache on first use; many workers doing so at once race.
+    """
+    import sncosmo
+
+    for source in ("salt3", *SN_II_TEMPLATES):
+        sncosmo.get_source(source)
+        print(f"sncosmo {source}: cached")
+
+
 def get_model(name):
     """The registered ModelSpec of a model name."""
     try:

@@ -30,7 +30,10 @@ def load_config(path):
 
 
 def cmd_prefetch(config, args):
+    from crazy_u.models import prefetch_model_data
+
     prefetch(config["opsims"], config["opsim_dir"], force=args.force)
+    prefetch_model_data()
 
 
 def resolve_counts(models_config, twin_fraction=TWIN_FRACTION):
@@ -204,7 +207,7 @@ def cmd_run(config, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="crazy-u-sim")
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("prefetch", help="download the OpSim databases into the config's opsim_dir")
+    p = sub.add_parser("prefetch", help="download the OpSims into the config's opsim_dir, and model data")
     p.add_argument("config", nargs="?", help="config file (default: all OpSims into data/opsim)")
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("run", help="run the simulations")

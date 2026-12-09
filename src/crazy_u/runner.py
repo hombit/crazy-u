@@ -122,26 +122,38 @@ def run_tasks(tasks, *, backend="loky", n_jobs=1, overwrite=False, dask=None):
     backend : str
         "sequential", "loky" (local processes) or "dask".
     n_jobs : int
-        Number of local processes for loky; for dask it is the number of tasks in flight
-        (-1: as many as the cluster has workers).
+        Number of local processes for loky; ignored for dask, which keeps every worker busy.
     dask : dict, optional
         Keyword arguments for dask_client() when backend == "dask".
     """
-    from joblib import Parallel, delayed, parallel_config
-
     if backend == "sequential":
         results = _collect((_safe_run_task(task, overwrite) for task in tasks), len(tasks))
-        return _summarize(results)
+    elif backend == "loky":
+        from joblib import Parallel, delayed, parallel_config
 
-    calls = (delayed(_safe_run_task)(task, overwrite) for task in tasks)
-    if backend == "loky":
+        calls = (delayed(_safe_run_task)(task, overwrite) for task in tasks)
         with parallel_config(backend="loky", n_jobs=n_jobs):
             results = _collect(Parallel(return_as="generator_unordered")(calls), len(tasks))
     elif backend == "dask":
-        # joblib's own default is to give up after 10 s without workers: far too short for Slurm.
-        with dask_client(**(dask or {})), parallel_config(backend="dask", n_jobs=n_jobs,
-                                                          wait_for_workers_timeout=6 * 3600):
-            results = _collect(Parallel(return_as="generator_unordered")(calls), len(tasks))
+        # All tasks go to the scheduler at once (joblib's dask backend keeps only a few in flight,
+        # leaving most Slurm workers idle). A task whose workers keep dying (out of memory, job
+        # walltime) fails after allowed_failures retries and is reported like any other failure.
+        from dask.distributed import as_completed
+
+        with dask_client(**(dask or {})) as client:
+            futures = client.map(_safe_run_task, tasks, overwrite=overwrite, pure=False)
+            task_of = dict(zip((f.key for f in futures), tasks))
+            del tasks
+
+            def finished():
+                for future in as_completed(futures):
+                    try:
+                        yield future.result()
+                    except Exception:
+                        yield task_of[future.key], None, traceback.format_exc()
+                    future.release()
+
+            results = _collect(finished(), len(futures))
     else:
         raise ValueError(f"Unknown backend {backend!r}")
     return _summarize(results)
@@ -157,12 +169,14 @@ def _collect(results_iter, total):
 
     results = []
     failed = 0
-    with logging_redirect_tqdm(), tqdm(total=total, unit="task", dynamic_ncols=True) as bar:
+    with logging_redirect_tqdm(), tqdm(total=total, unit="task", dynamic_ncols=True, disable=None) as bar:
         for i, result in enumerate(results_iter, 1):
             task, _, error = result
             failed += error is not None
             status = "FAILED" if error else "ok"
             logger.info(f"[{i}/{total}] {task.model} / {task.opsim} / chunk {task.chunk}: {status}")
+            if error:
+                logger.error(f"{task.model} / {task.opsim} / chunk {task.chunk}:\n{error}")
             bar.set_postfix_str(f"{task.model} / {task.opsim}" + (f", {failed} failed" if failed else ""))
             bar.update()
             results.append(result)
