@@ -25,6 +25,17 @@ unique `object_id` columns. Seeds depend only on (seed, model, OpSim, chunk), so
 do not depend on scheduling. Re-running skips finished chunks, so a killed job is resumed
 by running the same command again. Failed tasks are logged, and the command exits non-zero.
 
+Each output directory has a `manifest.json` with a hash of the `crazy_u` sources, the seed,
+the chunk size and the per-model counts. A run refuses to resume into a directory made by
+other code or settings, so outputs of old and new models never mix silently: use a new
+`output_dir`, `--overwrite`, or `--force-resume`. Adding models to a config is allowed.
+
+Counts are set per model in the config (`num_samples` per OpSim); rates only shape the
+redshift distributions, which stop at a per-class `zmax` where u is still detectable. UV
+twins without their own `num_samples` get `run.twin_fraction` (default 1%) of their
+parent's. For stellar flares `num_samples` counts drawn flares: only those with a visit
+within ±1 d of the peak are kept.
+
 Distributed runs need `opsim_dir` and `output_dir` on a shared filesystem. Run `prefetch`
 once beforehand. Workers must be single-threaded (`cores == processes` in dask-jobqueue),
 because LightCurveLynx models are not thread-safe.
@@ -33,5 +44,5 @@ UV/IGM SED effects live in `src/crazy_u/effects.py`:
 - `add_rest_uv_mag_effect(model, delta_mag, uv_phase_start=..., uv_phase_end=...)`: multiplies the SED by 10^(−0.4 Δm) blueward of a rest-frame cutoff (Balmer limit 3646 Å by default, or Lyα), optionally only within a rest-frame phase window. It handles redback models, which redshift internally, by converting observed λ and t with z and t0.
 - `MadauIGMEffect()`: Madau (1995) mean Lyman-series forest absorption, with zero transmission below the Lyman limit, applied in the observer frame.
 
-Add models in `src/crazy_u/models.py` with `@register_model(name, **simulate_kwargs)`. The
+Add models in `src/crazy_u/models.py` with `@register_model(name, rate_class=..., twin_of=..., **simulate_kwargs)`. The
 current priors are placeholders.

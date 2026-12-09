@@ -651,8 +651,12 @@ dependencies = [
     { name = "nested-pandas" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pandas" },
     { name = "pyarrow" },
     { name = "redback" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "sncosmo" },
 ]
 
 [package.optional-dependencies]
@@ -673,9 +677,12 @@ requires-dist = [
     { name = "lightcurvelynx" },
     { name = "nested-pandas" },
     { name = "numpy" },
+    { name = "pandas" },
     { name = "pyarrow" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "redback", specifier = ">=1.22.0" },
+    { name = "scipy" },
+    { name = "sncosmo" },
 ]
 provides-extras = ["dask", "dev"]
 

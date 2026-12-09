@@ -9,7 +9,10 @@ dependencies = [
     "nested-pandas",
     "pyarrow",
     "numpy",
+    "scipy",
+    "pandas",
     "astropy",
+    "sncosmo",
     "redback>=1.22.0",
 ]
 

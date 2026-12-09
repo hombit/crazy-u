@@ -103,3 +103,18 @@ def test_resolve_counts():
     assert resolve_counts({"tde": {"num_samples": 1000}, "tde_uv": {"num_samples": 300}})["tde_uv"] == 300
     with pytest.raises(ValueError):
         resolve_counts({"tde_uv": {}})
+
+
+def test_manifest_blocks_stale_resume(tmp_path):
+    from crazy_u.cli import check_manifest
+
+    base = {"code_hash": "a", "seed": 1, "chunk_size": 10, "counts": {"constant": 20}}
+    check_manifest(tmp_path, base)
+    # Same settings, plus a new model: allowed, and the manifest keeps both models.
+    check_manifest(tmp_path, {**base, "counts": {"constant": 20, "lfbot": 5}})
+    # Changed code or a changed count for an existing model: refused unless forced.
+    with pytest.raises(SystemExit, match="code_hash"):
+        check_manifest(tmp_path, {**base, "code_hash": "b"})
+    with pytest.raises(SystemExit, match="constant"):
+        check_manifest(tmp_path, {**base, "counts": {"constant": 30}})
+    check_manifest(tmp_path, {**base, "code_hash": "b"}, force=True)
