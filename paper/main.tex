@@ -50,7 +50,7 @@ year timescales is about five times larger in the ultraviolet than in the optica
 \citep{Gezari2013}, and at $z\approx1$--3 the \textit{u} band samples the rest-frame
 far-UV.
 
-The \textit{u} band, however, gets about 7\% of LSST observing time. After the Survey
+The \textit{u} band, however, gets about 7\% of LSST \citep{Ivezic2019} observing time. After the Survey
 Cadence Optimization Committee's Phase~3 recommendations (single 38\,s \textit{u}
 visits, partly compensating for lower \textit{u} throughput of the mirror coatings), a
 typical low-extinction field receives a median of 54 \textit{u} visits in ten years,
@@ -67,7 +67,8 @@ our knowledge, been quantified. \todo{Check this claim against the literature.}
 \texttt{baseline\_v5.3.7\_10yrs}, \texttt{delay\_roll\_v5.3.7\_10yrs},
 \texttt{three\_stripes\_kr\_v5.3.7\_10yrs}, and
 \texttt{double\_stripes\_timing\_bands\_v5.3.7\_10yrs}, all publicly available from
-the Rubin simulation archive.\footnote{\url{https://s3df.slac.stanford.edu/data/rubin/sim-data/sims_featureScheduler_runs5.3/}}
+the Rubin simulation archive.\footnote{\url{https://s3df.slac.stanford.edu/data/rubin/sim-data/sims_featureScheduler_runs5.3/};
+\texttt{double\_stripes\_timing\_bands} is in its \texttt{maf\_2y} directory.}
 \todo{Describe how each alternative differs from the baseline, from the v5.3 release
 notes, and tabulate per-run \textit{u}-band visit statistics.}
 
@@ -90,7 +91,8 @@ and redshift ranges are listed in Table~\ref{tab:models}. Random numbers are
 seeded per model, survey simulation and subset of objects. The populations are
 therefore reproducible and independent of how the work is scheduled. Distances and
 volumes use the \citet{Planck2020} cosmology, and every extragalactic model includes
-mean intergalactic absorption (Appendix~\ref{app:igm}).
+mean intergalactic absorption (Appendix~\ref{app:igm}). Galactic extinction is not yet
+applied \todo{add Milky Way dust, which matters most in \textit{u}}.
 
 \textbf{Physical models.} Type~Ia supernovae (SNe~Ia) use SALT3 \citep{Kenworthy2021}
 and, as a physics-based cross-check, an \citet{Arnett1982} model. The Arnett model's
@@ -142,7 +144,9 @@ pairs, rolling) matter for which populations; limitations.}
 \todo{Acknowledgments and funding.}
 \end{acknowledgments}
 
-\software{\lynx\ \citep{Dai2026,Kubica2026}, joblib, Dask, dask-jobqueue}
+\software{\lynx\ \citep{Dai2026,Kubica2026}, \textsc{redback} \citep{Sarin2024},
+sncosmo, Astropy, NumPy, SciPy, nested-pandas, joblib, Dask, dask-jobqueue
+\todo{software citations}}
 
 
 \appendix
@@ -178,8 +182,9 @@ It is roughly the redshift where the class's peak, at the rest-frame wavelengths
 into the observed \textit{u} band, still reaches $u\approx23.5$, the depth of a single
 LSST visit (Table~\ref{tab:models}). Beyond it a UV anomaly is invisible in \textit{u} by
 construction, and simulating such objects would only dilute the sample. With volume-weighted
-redshifts up to the full survey depth, fewer than 6\% of the objects in a test run had a
-single $5\sigma$ \textit{u} detection; with these limits, 10--25\% do.
+redshifts up to the full survey depth, fewer than 6\% of the objects of any class in a
+test run on the baseline strategy had a single $5\sigma$ \textit{u} detection; with these
+limits, 8--50\% do, depending on the class \todo{update from the production runs}.
 
 Stellar flares are Galactic and have no redshift. Flare peak times are drawn uniformly over
 the survey, and a flare is kept only if a visit falls within $\pm1$\,d of its peak. About
@@ -212,8 +217,10 @@ wavelengths and times are converted first,
 \phi=\frac{t-t_0}{1+z},
 \end{equation}
 so the cutoff appears at $(1+z)\,\lambda_\mathrm{cut}$ and the window lasts $1+z$ times
-longer in observed days. The Balmer limit fills the whole \textit{u} band from
-$z\approx0.1$, and the change starts to reach \textit{g} at $z\gtrsim0.3$.
+longer in observed days. The redshifted Balmer limit passes the red edge of the
+\textit{u} band (4000\,\AA) at $z\approx0.1$, so the change then covers the whole band;
+it enters the blue edge of \textit{g} at about the same redshift and reaches its effective
+wavelength (4770\,\AA) at $z\approx0.3$.
 
 \textbf{Short flares.} For repeated short UV flares (Table~\ref{tab:models}), the single
 window of Eq.~(\ref{eq:uv}) is replaced by $N_\mathrm{fl}$ windows per object. Their
@@ -249,8 +256,12 @@ $1.7\times10^{-3}$), (972.54\,\AA, $1.2\times10^{-3}$) and (949.74\,\AA,
 $9.3\times10^{-4}$) for Ly$\alpha$ to Ly$\delta$. Below the Lyman limit,
 $\lambda_\mathrm{obs}<(1+z)\,911.75$\,\AA, the transmission is set to zero instead of
 using Madau's photoelectric term. Only the mean is used, with no variation between
-sightlines. In the \textit{u} band (3500--3700\,\AA) the transmission is $\approx1$ at
-$z=1.6$, $\approx0.6$--0.8 at $z=2.5$--3, and zero by $z\approx3.5$.
+sightlines. Since $\tau_j$ depends only on $\lambda_\mathrm{obs}$ once a line is redshifted
+past it, the transmission at the effective wavelength of \textit{u} (3710\,\AA) is a step
+function of redshift: 1 below $z=2.05$, 0.84 once Ly$\alpha$ is redshifted past it, then
+0.73, 0.65 and 0.59 as Ly$\beta$--Ly$\delta$ follow ($z=2.61$, 2.81, 2.90), and zero above
+the Lyman-limit redshift $z=3.07$. The whole band (3330--4000\,\AA) is below the Lyman limit
+above $z\approx3.4$.
 
 \section{Model list}\label{app:models}
 
