@@ -1,0 +1,17 @@
+# Local run: loky processes on this machine.
+opsim_dir = "data/opsim"
+output_dir = "output/local"
+# opsims = [...]  # default: all four v5.3.7 runs, see crazy_u/opsims.py
+
+[run]
+backend = "loky"   # "sequential", "loky" or "dask"
+n_jobs = 4
+chunk_size = 1000
+seed = 42
+
+[models.mdwarf_flare]
+num_samples = 2000
+
+[models.lfbot]
+num_samples = 2000
+# simulate_kwargs = { obs_time_window_offset = [0.001, 300.0] }

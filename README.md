@@ -1,0 +1,37 @@
+# crazy-u
+
+Simulations of transients and variables that look anomalous in the Rubin u band, run with
+LightCurveLynx on four v5.3.7 OpSims: `baseline`, `delay_roll`, `three_stripes_kr` and
+`double_stripes_timing_bands`.
+
+- `literature_review_uv_u_band.md`: literature review, with Δu and u-change timescales.
+- `model_reuse.md`: which redback / MOSFiT / LightCurveLynx models cover which phenomenon.
+- `report/index.html`: the two combined as an HTML report.
+
+## Running
+
+```sh
+uv sync --extra dask --extra dev
+uv run crazy-u-sim list-models
+uv run crazy-u-sim prefetch configs/local.toml   # download the OpSims into opsim_dir
+uv run crazy-u-sim run configs/local.toml        # loky, local processes
+uv run crazy-u-sim run configs/slurm.toml        # joblib -> dask -> dask-jobqueue
+uv run pytest
+```
+
+Work is split into tasks of one (model, OpSim, chunk) each. Each task writes its own
+`<output_dir>/<model>/<opsim>/chunk-NNNNN.parquet` with `model`, `opsim`, `chunk` and
+unique `object_id` columns. Seeds depend only on (seed, model, OpSim, chunk), so results
+do not depend on scheduling. Re-running skips finished chunks, so a killed job is resumed
+by running the same command again. Failed tasks are logged, and the command exits non-zero.
+
+Distributed runs need `opsim_dir` and `output_dir` on a shared filesystem. Run `prefetch`
+once beforehand. Workers must be single-threaded (`cores == processes` in dask-jobqueue),
+because LightCurveLynx models are not thread-safe.
+
+UV/IGM SED effects live in `src/crazy_u/effects.py`:
+- `add_rest_uv_mag_effect(model, delta_mag, uv_phase_start=..., uv_phase_end=...)`: multiplies the SED by 10^(−0.4 Δm) blueward of a rest-frame cutoff (Balmer limit 3646 Å by default, or Lyα), optionally only within a rest-frame phase window. It handles redback models, which redshift internally, by converting observed λ and t with z and t0.
+- `MadauIGMEffect()`: Madau (1995) mean Lyman-series forest absorption, with zero transmission below the Lyman limit, applied in the observer frame.
+
+Add models in `src/crazy_u/models.py` with `@register_model(name, **simulate_kwargs)`. The
+current priors are placeholders.

@@ -1,0 +1,31 @@
+# Distributed run: joblib's dask backend on a dask-jobqueue SLURM cluster.
+# Run `crazy-u-sim prefetch configs/slurm.toml` first, from a node with network access;
+# opsim_dir and output_dir must be on a filesystem shared by all nodes.
+opsim_dir = "/path/to/shared/opsim"
+output_dir = "/path/to/shared/output/crazy-u"
+
+[run]
+backend = "dask"
+n_jobs = -1         # tasks in flight: -1 = one per dask worker
+chunk_size = 10000
+seed = 42
+
+[models.mdwarf_flare]
+num_samples = 1000000
+
+[models.lfbot]
+num_samples = 1000000
+
+[dask]
+cluster = "SLURMCluster"     # any dask_jobqueue class; "local" for a LocalCluster
+adapt = { minimum_jobs = 0, maximum_jobs = 20 }
+# scale = { jobs = 10 }      # fixed size instead of adapt
+
+[dask.cluster_kwargs]
+queue = "CHANGE_ME"
+account = "CHANGE_ME"
+cores = 16
+processes = 16               # must equal cores: one thread per worker
+memory = "64GB"              # each worker caches one OpSim in memory (check the real footprint)
+walltime = "04:00:00"
+job_script_prologue = ["export OMP_NUM_THREADS=1", "source /path/to/venv/bin/activate"]

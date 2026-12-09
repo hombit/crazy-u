@@ -1,0 +1,95 @@
+import sqlite3
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from crazy_u.runner import run_tasks
+from crazy_u.tasks import make_tasks
+
+
+@pytest.fixture
+def opsim_dir(tmp_path):
+    """A small fake OpSim database written in the real OpSim schema."""
+    rng = np.random.default_rng(0)
+    n = 20_000
+    df = pd.DataFrame(
+        {
+            "observationStartMJD": 60800.0 + np.sort(rng.uniform(0, 200, n)),
+            # A small patch of sky, so every simulated object gets observations.
+            "fieldRA": rng.uniform(0.0, 5.0, n),
+            "fieldDec": rng.uniform(-32.0, -28.0, n),
+            "band": rng.choice(list("ugrizy"), n),
+            "airmass": rng.uniform(1.0, 1.5, n),
+            "visitExposureTime": np.full(n, 30.0),
+            "numExposures": np.ones(n, dtype=int),
+            "seeingFwhmEff": rng.uniform(0.7, 1.2, n),
+            "skyBrightness": rng.uniform(19.0, 21.0, n),
+            "fiveSigmaDepth": rng.uniform(23.0, 24.5, n),
+            "rotSkyPos": rng.uniform(0, 360, n),
+        }
+    )
+    d = tmp_path / "opsim"
+    d.mkdir()
+    for name in ["fake_a", "fake_b"]:
+        with sqlite3.connect(d / f"{name}.db") as con:
+            df.to_sql("observations", con, index=False)
+    return d
+
+
+def _read_all(done):
+    return pd.concat([pd.read_parquet(path) for _, path in done], ignore_index=True)
+
+
+@pytest.mark.parametrize("backend,n_jobs", [("sequential", 1), ("loky", 2)])
+def test_run(opsim_dir, tmp_path, backend, n_jobs):
+    tasks = make_tasks(
+        {"constant": 25},
+        ["fake_a", "fake_b"],
+        opsim_dir=opsim_dir,
+        output_dir=tmp_path / "out",
+        chunk_size=10,
+        base_seed=1,
+    )
+    assert len(tasks) == 6  # 3 chunks (10 + 10 + 5) x 2 OpSims
+
+    done, failed = run_tasks(tasks, backend=backend, n_jobs=n_jobs)
+    assert not failed, failed[0][1]
+    df = _read_all(done)
+
+    assert len(df) == 50
+    assert set(df["model"]) == {"constant"}
+    assert set(df["opsim"]) == {"fake_a", "fake_b"}
+    for _, group in df.groupby("opsim"):
+        assert sorted(group["object_id"]) == list(range(25))
+
+
+def test_resume_and_reproducible(opsim_dir, tmp_path):
+    kwargs = dict(opsim_dir=opsim_dir, chunk_size=10, base_seed=7)
+    tasks = make_tasks({"constant": 20}, ["fake_a"], output_dir=tmp_path / "a", **kwargs)
+    done, _ = run_tasks(tasks, backend="sequential")
+    mtimes = [path.stat().st_mtime_ns for _, path in done]
+
+    # Resuming skips finished chunks.
+    done_again, _ = run_tasks(tasks, backend="sequential")
+    assert [path.stat().st_mtime_ns for _, path in done_again] == mtimes
+
+    # Same seed and task in another directory gives identical parameters.
+    tasks_b = make_tasks({"constant": 20}, ["fake_a"], output_dir=tmp_path / "b", **kwargs)
+    done_b, _ = run_tasks(tasks_b, backend="sequential")
+    a, b = _read_all(done), _read_all(done_b)
+    np.testing.assert_array_equal(a["ra"], b["ra"])
+    np.testing.assert_array_equal(a["t0"], b["t0"])
+
+
+def test_dask_local(opsim_dir, tmp_path):
+    pytest.importorskip("dask.distributed")
+    tasks = make_tasks(
+        {"constant": 20}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path / "out", chunk_size=10
+    )
+    dask = {"cluster": "local", "cluster_kwargs": {"n_workers": 2, "dashboard_address": None}}
+    done, failed = run_tasks(tasks, backend="dask", n_jobs=-1, dask=dask)
+    assert not failed, failed[0][1]
+    df = _read_all(done)
+    assert sorted(df["object_id"]) == list(range(20))
+    assert set(df["model"]) == {"constant"}

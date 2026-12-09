@@ -1,0 +1,126 @@
+"""Splitting a (models x OpSims) simulation into independent, resumable tasks.
+
+One task = one chunk of one model on one OpSim, written to its own parquet file:
+
+    <output_dir>/<model>/<opsim>/chunk-<NNNNN>.parquet
+
+Every file carries explicit ``model``, ``opsim``, ``chunk`` and globally unique
+``object_id`` columns, so all outputs can be concatenated or read as one dataset.
+Seeds come from a SeedSequence keyed by (base_seed, model, opsim, chunk): results do not
+depend on how tasks are scheduled, and re-running a single task reproduces it exactly.
+"""
+
+from dataclasses import dataclass, field
+import hashlib
+import logging
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+
+from crazy_u.models import get_model
+from crazy_u.opsims import load_survey
+
+logger = logging.getLogger(__name__)
+
+
+def _name_key(name):
+    """A stable 32-bit integer key for a string (Python's hash() is salted per process)."""
+    return int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "little")
+
+
+@dataclass(frozen=True)
+class Task:
+    model: str
+    opsim: str
+    chunk: int
+    num_samples: int
+    chunk_size: int
+    base_seed: int
+    opsim_dir: str
+    output_dir: str
+    simulate_kwargs: dict = field(default_factory=dict, hash=False)
+
+    @property
+    def output_path(self):
+        return Path(self.output_dir) / self.model / self.opsim / f"chunk-{self.chunk:05d}.parquet"
+
+    @property
+    def seed(self):
+        return np.random.SeedSequence(
+            [self.base_seed, _name_key(self.model), _name_key(self.opsim), self.chunk]
+        )
+
+
+def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0, simulate_kwargs=None):
+    """Build the task list.
+
+    Parameters
+    ----------
+    models : dict[str, int]
+        Model name -> total number of objects to simulate per OpSim.
+    opsims : list of str
+        OpSim names, see crazy_u.opsims.OPSIM_URLS.
+    simulate_kwargs : dict[str, dict], optional
+        Per-model overrides of simulate_lightcurves keyword arguments.
+    """
+    simulate_kwargs = simulate_kwargs or {}
+    tasks = []
+    # OpSim-major order, so that consecutive tasks reuse the OpSim cached in the worker.
+    for opsim in opsims:
+        for model, total in models.items():
+            kwargs = {**get_model(model).simulate_kwargs, **simulate_kwargs.get(model, {})}
+            for chunk in range(math.ceil(total / chunk_size)):
+                tasks.append(
+                    Task(
+                        model=model,
+                        opsim=opsim,
+                        chunk=chunk,
+                        num_samples=min(chunk_size, total - chunk * chunk_size),
+                        chunk_size=chunk_size,
+                        base_seed=base_seed,
+                        opsim_dir=str(opsim_dir),
+                        output_dir=str(output_dir),
+                        simulate_kwargs=kwargs,
+                    )
+                )
+    return tasks
+
+
+def run_task(task, overwrite=False):
+    """Simulate one task and write its parquet file; return the output path.
+
+    Skips (and returns the path of) tasks whose output already exists, unless overwrite.
+    """
+    from lightcurvelynx.simulate import simulate_lightcurves
+
+    path = task.output_path
+    if path.exists() and not overwrite:
+        return path
+
+    survey = load_survey(task.opsim, task.opsim_dir)
+    model = get_model(task.model).factory(survey)
+    rng = np.random.default_rng(task.seed)
+    results = simulate_lightcurves(
+        model,
+        task.num_samples,
+        survey,
+        rng=rng,
+        progress_bar=False,
+        **task.simulate_kwargs,
+    )
+
+    results["object_id"] = np.int64(task.chunk) * task.chunk_size + np.asarray(results["id"], dtype=np.int64)
+    results["model"] = task.model
+    results["opsim"] = task.opsim
+    results["chunk"] = np.int32(task.chunk)
+
+    # Write to a temporary file first, so a killed worker never leaves a truncated
+    # file that a resumed run would mistake for a finished one.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    results.to_parquet(tmp)
+    tmp.rename(path)
+    logger.info(f"Wrote {len(results)} objects to {path}")
+    return path

@@ -1,0 +1,86 @@
+"""Registry of the Rubin OpSim runs we simulate on, with download and per-process caching.
+
+Downloading is a separate, explicit step (`prefetch`): on a cluster, run it once on a node
+with network access, writing into a directory shared by all workers, so that workers never
+race to download the same ~0.7 GB file.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+import subprocess
+
+_S3DF = "https://s3df.slac.stanford.edu/data/rubin/sim-data/sims_featureScheduler_runs5.3"
+
+OPSIM_URLS = {
+    "baseline_v5.3.7_10yrs": f"{_S3DF}/baseline/baseline_v5.3.7_10yrs.db",
+    "delay_roll_v5.3.7_10yrs": f"{_S3DF}/delay_roll/delay_roll_v5.3.7_10yrs.db",
+    "three_stripes_kr_v5.3.7_10yrs": f"{_S3DF}/three_stripes_kr/three_stripes_kr_v5.3.7_10yrs.db",
+    # The only copy on S3DF lives in the maf_2y directory.
+    "double_stripes_timing_bands_v5.3.7_10yrs": f"{_S3DF}/maf_2y/double_stripes_timing_bands_v5.3.7_10yrs.db",
+}
+
+DEFAULT_OPSIMS = tuple(OPSIM_URLS)
+
+# Only the OpSim columns LightCurveLynx needs (pointing, time, band and noise inputs): the full
+# table has ~50 columns, including strings, and is several times larger in memory.
+OPSIM_COLUMNS = (
+    "observationStartMJD", "fieldRA", "fieldDec", "band", "rotSkyPos",
+    "visitExposureTime", "numExposures", "airmass", "seeingFwhmEff", "skyBrightness",
+    "fiveSigmaDepth",
+)
+
+
+def opsim_path(name, opsim_dir):
+    """Local path of the OpSim database with the given name.
+
+    Any <name>.db already present in opsim_dir is accepted, so custom OpSims can be used
+    by dropping them there.
+    """
+    path = Path(opsim_dir) / f"{name}.db"
+    if name not in OPSIM_URLS and not path.exists():
+        raise KeyError(f"Unknown OpSim {name!r}, known: {list(OPSIM_URLS)}")
+    return path
+
+
+def prefetch(names, opsim_dir, force=False):
+    """Download the OpSim databases that are not yet in opsim_dir; return their paths.
+
+    Uses the system curl, so the system trust store and proxy settings apply. Interrupted
+    downloads resume from the .part file. Any network or TLS failure is raised as is.
+    """
+    opsim_dir = Path(opsim_dir)
+    opsim_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name in names:
+        path = opsim_path(name, opsim_dir)
+        if path.exists() and not force:
+            print(f"{path}: already present")
+        else:
+            part = path.with_name(path.name + ".part")
+            if force:
+                part.unlink(missing_ok=True)
+            print(f"{path}: downloading {OPSIM_URLS[name]}")
+            cmd = ["curl", "--fail", "--location", "--retry", "3", "--continue-at", "-",
+                   "--output", str(part), OPSIM_URLS[name]]
+            if subprocess.run(cmd).returncode != 0:
+                raise RuntimeError(f"curl failed for {OPSIM_URLS[name]}; partial file kept at {part}")
+            part.rename(path)
+        paths.append(path)
+    return paths
+
+
+@lru_cache(maxsize=1)
+def load_survey(name, opsim_dir):
+    """Load an OpSim as a LightCurveLynx SurveyInfo, caching the last one per worker process.
+
+    Only one is kept to bound worker memory; tasks are ordered OpSim-major so consecutive
+    tasks on a worker mostly reuse it.
+    """
+    from lightcurvelynx.obstable.opsim import OpSim
+    from lightcurvelynx.survey_info import SurveyInfo
+
+    path = opsim_path(name, opsim_dir)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found, run `crazy-u-sim prefetch` first")
+    query = f"SELECT {', '.join(OPSIM_COLUMNS)} FROM observations"
+    return SurveyInfo(OpSim.from_db(path, sql_query=query), survey_name="LSST")

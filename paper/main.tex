@@ -1,0 +1,116 @@
+%% RNAAS draft. AASTeX v7.0.1 (the version shipped with TeX Live 2026) has no
+%% dedicated RNAAS class option (v6.3.1 had [RNAAS]); RNAAS accepts any AASTeX
+%% layout. TODO: confirm the preferred template with the current AAS guidelines.
+\documentclass[linenumbers]{aastex701}
+
+\newcommand{\lynx}{\textsc{LightCurveLynx}}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\shorttitle{Cadence and \textit{u}-band anomaly detection}
+\shortauthors{\todo{authors}}
+
+\begin{document}
+
+\title{How Rubin LSST Cadence Choices Affect the Detection of \textit{u}-band Anomalies}
+
+%% TODO: authors, ORCIDs and affiliations. Deliberately left blank.
+\author{\todo{Author list}}
+\affiliation{\todo{Affiliations}}
+\email{todo@example.org} % TODO: real author emails (AASTeX 7 requires one per author)
+
+\begin{abstract}
+Many rare and hypothetical transients and variables are distinguished from common
+populations mainly by their ultraviolet behavior, which the Rubin Observatory Legacy
+Survey of Space and Time (LSST) samples only through its sparsely visited \textit{u}
+band. We simulate several such populations with \lynx\ on four Rubin v5.3.7 survey
+simulations (the baseline and three alternative cadences) and ask how cadence choices
+change the ability of unsupervised anomaly detection to single them out.
+\todo{One-sentence result, once available.}
+\end{abstract}
+
+\keywords{\todo{UAT keywords: e.g.\ time domain astronomy; surveys; ultraviolet transient sources; astrostatistics}}
+
+\section{Introduction}
+
+A thermal transient cannot be bluer than $u-g\approx-0.6$, so for hot sources the
+\textit{u} band is diagnostic mostly through how $u-g$ evolves, while line and edge
+features give much larger \textit{u}-only signals. Examples span the sky and all
+timescales. M-dwarf flares brighten by $\Delta u$ from 0.7 to $\gtrsim5$\,mag within
+minutes, at a rate of $\ge1.3$\,flares\,hr$^{-1}$\,deg$^{-2}$ for $\Delta u\ge0.7$
+\citep{Kowalski2009}. They are both a science case and the main contaminant of fast
+extragalactic searches. Tidal disruption events keep $u-g\approx-0.3$ to $-0.45$ for
+months without cooling \citep{vanVelzen2021}, and LSST may find 35{,}000--80{,}000 of
+them \citep{Bricman2020}. AT2018cow-like luminous fast blue optical transients stay
+similarly hot while fading quickly \citep{Perley2019}. Quasar variability at
+year timescales is about five times larger in the ultraviolet than in the optical
+\citep{Gezari2013}, and at $z\approx1$--3 the \textit{u} band samples the rest-frame
+far-UV.
+
+The \textit{u} band, however, gets about 7\% of LSST observing time. After the Survey
+Cadence Optimization Committee's Phase~3 recommendations (single 38\,s \textit{u}
+visits, partly compensating for lower \textit{u} throughput of the mirror coatings), a
+typical low-extinction field receives a median of 54 \textit{u} visits in ten years,
+against 66 in \textit{g} \citep{PSTN056}. The cadence process
+\citep{Bianco2022,Hambleton2023} weighed many science cases, and
+\citet{Crenshaw2025} showed that \textit{u}-band strategy changes \textit{u}-dropout
+counts by up to 500\%. How cadence choices affect the discovery of
+\emph{unknown} or \emph{rare} UV-distinct objects through anomaly detection has not, to
+our knowledge, been quantified. \todo{Check this claim against the literature.}
+
+\section{Methods}
+
+\textbf{Survey simulations.} We use four Rubin OpSim runs from the v5.3 family:
+\texttt{baseline\_v5.3.7\_10yrs}, \texttt{delay\_roll\_v5.3.7\_10yrs},
+\texttt{three\_stripes\_kr\_v5.3.7\_10yrs}, and
+\texttt{double\_stripes\_timing\_bands\_v5.3.7\_10yrs}, all publicly available from
+the Rubin simulation archive.\footnote{\url{https://s3df.slac.stanford.edu/data/rubin/sim-data/sims_featureScheduler_runs5.3/}}
+\todo{Describe how each alternative differs from the baseline, from the v5.3 release
+notes, and tabulate per-run \textit{u}-band visit statistics.}
+
+\textbf{Light curves.} We simulate populations with \lynx\ \citep{Dai2026,Kubica2026}
+using the default LSST passbands and noise model. Each population is drawn uniformly
+over the survey footprint and in time, and every (model, survey simulation, chunk)
+combination is an independent, reproducibly seeded task, so the same populations are
+compared across cadences. The current models are an M-dwarf flare model with a
+Balmer-jump spectral component and a luminous fast blue optical transient model
+following \citet{Metzger2022}. \todo{Final model list, priors and rates, chosen from our
+literature review; add a population of common transients and variables as the
+``normal'' background.}
+
+\textbf{Anomaly detection.} \todo{Choose the method.} We plan two options:
+(i)~an Isolation Forest on light-curve features, as used for supernova and ZTF
+anomaly searches \citep{Pruzhinskaya2019,Malanchev2021}, computed with and without the
+\textit{u}-band features to isolate the band's contribution; (ii)~the same detector
+with features from simultaneous $u-g$ color and its evolution. The figure of merit is
+\todo{define: e.g.\ recall of each rare population among the top-ranked anomalies at a
+fixed number of candidates}, compared between the four survey simulations.
+
+\section{Results}
+
+\todo{Results. No simulation results exist yet; nothing here should be filled in
+before the runs are done.}
+
+%% Single figure or table allowed in RNAAS (not both).
+\begin{figure}[ht!]
+\centering
+\fbox{\parbox{0.8\linewidth}{\centering\vspace{2cm}\todo{Figure: figure of merit per
+rare population for each of the four survey simulations.}\vspace{2cm}}}
+\caption{\todo{Caption.}}
+\label{fig:fom}
+\end{figure}
+
+\section{Discussion}
+
+\todo{Which cadence features (\textit{u} visit count, intra-night \textit{u}--\textit{g}
+pairs, rolling) matter for which populations; limitations.}
+
+\begin{acknowledgments}
+\todo{Acknowledgments and funding.}
+\end{acknowledgments}
+
+\software{\lynx\ \citep{Dai2026,Kubica2026}, joblib, Dask, dask-jobqueue}
+
+\bibliography{refs}{}
+\bibliographystyle{aasjournalv7}
+
+\end{document}

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UV-weird simulation plan</title>
+<meta name="claude:search" content="A planning page for an LSST simulation study: a table of ordinary transient and variable models paired with UV-modified variants, the code package each comes from, the u-band change and rest-frame phase window to inject, and assumed rates. Includes a log-time chart of the injection windows, open questions and implementation tasks. Resembles a survey-design memo or a simulation run sheet.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a run sheet for a simulation study, to discuss and amend
+   IDEA an observing-proposal style plan: one log-time chart of injection windows, then the run table
+   PICTURE horizontal log-time strip (1 min to 5 yr) with each UV-modified model's window as a bar
+   COLOUR white ground, navy ink; violet-blue for UV excess, red for UV deficit, teal for intrinsic, amber for open
+   TYPE Red Hat Display 800 + Red Hat Text
+   LAYOUT title and conventions across the top, chart full width, then the table and lists */
+:root{color-scheme:light;--bg:#ffffff;--panel:#f3f5fc;--ink:#0b1433;--mute:#4f5a80;--line:#dde2f0;--ex:#3b4fd8;--def:#d63a22;--int:#1f9ea4;--open:#c79a00}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,48px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;font-weight:800;letter-spacing:-.02em;line-height:1.05;margin:0 0 12px}
+h1{font-size:clamp(32px,4.4vw,48px);text-wrap:balance}
+h2{font-size:clamp(22px,2.6vw,28px);margin-top:8px}
+p{margin:0 0 12px;max-width:72ch}
+.lede{font-size:17px;color:var(--ink)}
+.mute{color:var(--mute)}
+.conv{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:12px;margin-top:20px}
+.conv div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:15px}
+.conv b{display:block;margin-bottom:2px}
+.chart{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 16px 8px}
+.row{display:grid;grid-template-columns:minmax(9em,15em) minmax(0,1fr);gap:12px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)}
+.row:last-of-type{border-bottom:0}
+.lab{font-size:14px;line-height:1.25}
+.track{position:relative;height:22px;background:#fff;border:1px solid var(--line);border-radius:3px}
+.bar{position:absolute;top:3px;height:16px;border-radius:3px}
+.bar.ex{background:var(--ex)}.bar.def{background:var(--def)}.bar.int{background:var(--int)}.bar.open{background:repeating-linear-gradient(45deg,var(--open) 0 6px,transparent 6px 10px);border:1px solid var(--open)}
+.tick{position:absolute;font-size:13px;color:var(--mute);transform:translateX(-50%);white-space:nowrap}
+.axis{position:relative;height:22px}
+.key{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;color:var(--mute);margin:10px 0 4px}
+.key span::before{content:"";display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle;background:var(--c)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{font-weight:700;color:var(--mute);font-size:13.5px}
+td.n{white-space:nowrap}
+tr.star td:first-child{color:var(--ex);font-weight:700}
+tr.grp td{background:var(--panel);font-weight:700;color:var(--ink);font-family:"Red Hat Display",system-ui,sans-serif}
+.tag{display:inline-block;font-size:12.5px;font-weight:700;border-radius:4px;padding:1px 6px;margin:1px 0;white-space:nowrap}
+.t-ok{background:#d7f2f3;color:#0d5a5e}.t-pr{background:#e1e4ff;color:#2a3596}.t-new{background:#fde0db;color:#8f2414}.t-q{background:#fbefc4;color:#6b5200}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,26em),1fr));gap:28px}
+ol,ul{margin:0;padding-left:1.3em}
+li{margin-bottom:8px;max-width:72ch}
+code{font-size:14px;background:var(--panel);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+a{color:#3b4fd8}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:8px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute);font-size:12.5px}.stack td:empty{display:none}.stack tr.grp td{display:block}.stack tr.grp td::before{content:none}.row{grid-template-columns:minmax(0,1fr)}.row .lab:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band"><div class="wrap">
+<h1>Simulation plan: ordinary models and their UV-weird twins</h1>
+<p class="lede">The plan is eight ordinary classes simulated at their real rates; SLSNe are among them but are UV-weird by themselves. Next to them, nine UV-modified variants (*) each run at 1% of their parent class's rate. Six of the variants come from UV changes we inject: the Balmer-cut Δm effect with a rest-frame phase window, or its planned extensions. Three already carry their UV signature in the model itself. Each model is run on all four v5.3.7 OpSims.</p>
+<div class="conv">
+ <div><b>Sign convention</b>"+X u" means X mag <em>brighter</em> in the UV. In code that is <code>uv_delta_mag = −X</code>, since the SED is multiplied by 10<sup>−0.4·Δm</sup>.</div>
+ <div><b>Where the effect applies</b>Rest-frame λ &lt; 3646 Å, the Balmer limit. It fills all of u from z ≈ 0.1, and starts leaking into g above z ≈ 0.3.</div>
+ <div><b>Phases</b>Rest-frame days from each model's t0. t0 is the explosion or merger time for redback, LFBOT and Kasen models, and B-band maximum for SALT3.</div>
+ <div><b>Always on</b>Madau (1995) IGM absorption for every extragalactic model. Milky Way dust (E(B−V) from the map) for every model.</div>
+</div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+<h2>When each UV change switches on</h2>
+<div class="chart" id="chart">
+ <div class="key"><span style="--c:var(--ex)">UV excess (our effect)</span><span style="--c:var(--def)">UV deficit (our effect)</span><span style="--c:var(--int)">built into the model</span><span style="--c:var(--open)">window still to decide</span></div>
+ <div id="rows"></div>
+ <div class="row" style="border:0"><div class="lab"></div><div class="axis" id="axis"></div></div>
+</div>
+<p class="mute" style="margin-top:8px;font-size:14px">Log rest-frame time since t0 (SALT3 rows are shifted so that explosion ≈ −18 d sits at 0). M-dwarf/L-dwarf flares and AGN are omitted because they have no t0. The minute-flare bar marks the time range in which individual 2–20-minute windows are scattered.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+<h2>Run table</h2>
+<div class="scroll">
+<table class="stack" id="runs">
+<thead><tr><th>Model</th><th>Source</th><th>UV change (Δu, window)</th><th>Rate (z≈0)</th><th>Status</th></tr></thead>
+<tbody></tbody>
+</table>
+</div>
+<p class="mute" style="font-size:14px;margin-top:10px">Rates for SNe Ia, CCSNe, SN II fractions and SLSNe are standard literature values I have not re-checked in this project (marked "verify"). The LFBOT rate is flagged as unverified in the literature review. Each * rate is 1% of its parent's, as you set. Status: <span class="tag t-ok">ready</span> exists and runs, <span class="tag t-pr">PR</span> open pull request, <span class="tag t-new">code</span> needs new code, <span class="tag t-q">decide</span> needs a decision from us.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap cols">
+<div>
+<h2>Decisions (2026-12-09)</h2>
+<ol>
+ <li><b>SN Ia Arnett:</b> keep, with redback's cutoff-blackbody SED, as a physics-based cross-check of SALT3.</li>
+ <li><b>LFBOT late plateau:</b> an additive constant hot blackbody switched on at ~700 d rest, normalised to +0.5u. The observation window is extended to ~4 yr.</li>
+ <li><b>Unnova:</b> a weak breakout scaled to Piro (2013), plus −1u at rest 10–365 d, at 1% of SN II.</li>
+ <li><b>Changing-look AGN:</b> +1 mag in observer-frame u only, from a random start, lasting 1–3 yr (uniform), then back to the damped random walk.</li>
+ <li><b>SLSNe:</b> one class at the real rate, with the model's UV cutoff sampled. No 1% twin.</li>
+ <li><b>L-dwarf flares:</b> cooler, smaller stars and a bigger amplitude prior. Balmer-jump ratios stay as in Kowalski (2013).</li>
+ <li><b>TDE +1u:</b> over the whole flare, rest −20 to +200 d.</li>
+ <li><b>Cutoffs:</b> set per class by the physics: the Balmer limit for Balmer-continuum classes, the model's own ~3000 Å cutoff for SLSNe. No observer-frame u-only control variant beyond the changing-look AGN.</li>
+ <li><b>YSOs:</b> out of scope.</li>
+</ol>
+</div>
+<div>
+<h2>Code to write</h2>
+<ol>
+ <li><b>Multi-window effect:</b> a list of short windows, drawn per object, for the minute-scale LFBOT flares. The current effect has one window.</li>
+ <li><b>Band-level u-only effect</b> for band-flux models (EzTaoX AGN).</li>
+ <li><b>Additive plateau component</b> (hot blackbody at a set u level) for the LFBOT and possibly TDE plateaus.</li>
+ <li><b>Rates module:</b> volumetric rate × redshift evolution × comoving volume × sky area × 10 yr → objects per model and OpSim. Stellar flares use a Galactic model instead.</li>
+ <li><b>Merge the Kasen Ia PR</b> (#1038) or pin to its branch.</li>
+ <li><b>SALT3 UV:</b> rest coverage starts at 2000 Å, so u is covered to z ≈ 0.6. Beyond that, use LightCurveLynx's extrapolation, or cap Ia at z = 0.6.</li>
+</ol>
+</div>
+</div></section>
+
+<script>
+{
+const T=[
+ {g:"Type Ia supernovae"},
+ {m:"SN Ia, Arnett",s:"redback arnett with cutoff blackbody SED (UV suppressed below ~3000 Å)",u:"none",r:"2.35×10⁻⁵ Mpc⁻³ yr⁻¹ (Perley+2020; verify)",st:["ok","ready"]},
+ {m:"SN Ia, SALT3",s:"sncosmo SALT3; UV extrapolated past z ≈ 0.6",u:"none",r:"2.35×10⁻⁵ Mpc⁻³ yr⁻¹ (verify)",st:["ok","ready"]},
+ {m:"* SN Ia, Kasen companion",star:1,s:"Kasen (2010) grid: 3 companions × 40 viewing angles",u:"built in: UV/blue excess, first ~10 d",r:"1% of Ia",st:["pr","PR #1038"]},
+ {m:"* SN Ia, SALT3 early UV",star:1,s:"SALT3 + Balmer-cut effect",u:"+2u, rest −18 to −15 d from B max (≈ first 3 d after explosion)",r:"1% of Ia",st:["ok","ready"]},
+ {g:"Type II supernovae"},
+ {m:"SN II, normal",s:"sncosmo V19 SN II templates (UV-extended); or redback typeII_surrogate_sarin25",u:"none",r:"≈0.7 × CCSN; CCSN 1.0×10⁻⁴ Mpc⁻³ yr⁻¹ (Perley+2020; verify)",st:["ok","ready"]},
+ {m:"* SN II, RSG shock cooling",star:1,s:"redback shockcooling_sapirwaxman_and_arnett (or Morag variant), RSG radius",u:"built in: UV-bright cooling, first 1–5 d",r:"1% of SN II",st:["ok","ready"]},
+ {m:"* Unnova (failed SN)",star:1,s:"weak breakout scaled to Piro (2013): 10⁴⁰–10⁴¹ erg s⁻¹, ~10⁴ K, 3–10 d, via redback shock cooling at low energy",u:"−1u, rest 10 to 365 d (red phase)",r:"1% of SN II",st:["ok","ready"]},
+ {g:"Fast blue transients"},
+ {m:"LFBOT",s:"LightCurveLynx LFBOT (Metzger 2022 WR–BH merger)",u:"none",r:"≲0.1% of CCSN (Ho+2023; unverified)",st:["ok","ready"]},
+ {m:"* LFBOT, late UV plateau",star:1,s:"LFBOT + additive constant hot blackbody; observation window extended to ~4 yr",u:"+0.5u, rest ≳ 700 d (observed 714–1474 d)",r:"1% of LFBOT",st:["new","code"]},
+ {m:"* LFBOT, minute UV flares",star:1,s:"LFBOT + multi-window effect",u:"+4u, ~10 windows of 2–20 min within rest 5–100 d (AT2022tsd-like)",r:"1% of LFBOT",st:["new","code"]},
+ {g:"Stellar flares"},
+ {m:"M-dwarf flares",s:"LightCurveLynx M-dwarf flare model (Kowalski 2013 temperature and Balmer jump)",u:"built in: Balmer continuum, Δu 1–5 mag over minutes",r:"≥1.3 flares hr⁻¹ deg⁻² with Δu ≥ 0.7 at u &lt; 22 (Kowalski+2009)",st:["ok","ready"]},
+ {m:"* L-dwarf flares",star:1,s:"same model: T 1800–2400 K, R ≈ 0.1 R☉, larger amplitude prior; Kowalski (2013) Balmer jump",u:"built in, via quiescent contrast (ASASSN-16ae: ΔV &lt; −11)",r:"1% of M-dwarf flares",st:["ok","ready"]},
+ {g:"Nuclear transients and AGN"},
+ {m:"TDE",s:"MOSFiT tde or redback tde_analytical",u:"none (already hot: T ≈ 2–4×10⁴ K)",r:"3×10⁻⁷ Mpc⁻³ yr⁻¹ (Yao+2023)",st:["ok","ready"]},
+ {m:"* TDE, UV-bright",star:1,s:"TDE + Balmer-cut effect",u:"+1u, rest −20 to +200 d (whole flare)",r:"1% of TDE",st:["ok","ready"]},
+ {m:"AGN",s:"EzTaoX multiband damped random walk",u:"none",r:"from a quasar luminosity function (to choose)",st:["q","decide"]},
+ {m:"* Changing-look AGN",star:1,s:"EzTaoX + band-level step",u:"+1 mag observer-frame u only, from a random start, lasting 1–3 yr (uniform)",r:"1% of AGN",st:["new","code"]},
+ {g:"Superluminous supernovae"},
+ {m:"SLSN (UV-weird by itself)",s:"MOSFiT slsn or redback slsn; the model's own UV cutoff (~3000 Å) sampled over its observed range",u:"built in: rest-FUV in u at z ≈ 1–3; no 1% twin",r:"≈35 Gpc⁻³ yr⁻¹ (Frohmaier+2021; verify)",st:["ok","ready"]},
+];
+const tb=document.querySelector('#runs tbody');
+tb.innerHTML=T.map(r=>r.g?`<tr class="grp"><td colspan="5">${r.g}</td></tr>`:
+ `<tr class="${r.star?'star':''}"><td>${r.m}</td><td>${r.s}</td><td>${r.u}</td><td>${r.r}</td><td><span class="tag t-${r.st[0]}">${r.st[1]}</span></td></tr>`).join('');
+
+/* Injection windows in rest-frame days since explosion; log axis 1 min .. 5 yr */
+const W=[
+ {l:"* SN Ia, Kasen",a:0.05,b:10,c:"int"},
+ {l:"* SN Ia, SALT3 +2u",a:0.05,b:3,c:"ex"},
+ {l:"* SN II, shock cooling",a:0.05,b:5,c:"int"},
+ {l:"* Unnova −1u",a:10,b:365,c:"def"},
+ {l:"* LFBOT plateau +0.5u",a:700,b:1474,c:"ex"},
+ {l:"* LFBOT minute flares +4u",a:5,b:100,c:"open"},
+ {l:"* TDE +1u",a:1,b:220,c:"ex"},
+ {l:"SLSN (built in)",a:1,b:300,c:"int"},
+];
+const lo=Math.log10(1/1440),hi=Math.log10(1826),x=d=>(Math.log10(d)-lo)/(hi-lo)*100;
+document.getElementById('rows').innerHTML=W.map(w=>`<div class="row"><div class="lab">${w.l}</div><div class="track"><div class="bar ${w.c}" style="left:${x(w.a)}%;width:${Math.max(x(w.b)-x(w.a),0.8)}%"></div></div></div>`).join('');
+const ticks=[[1/1440,"1 min"],[1/24,"1 h"],[1,"1 d"],[7,"1 wk"],[30,"1 mo"],[365,"1 yr"]];
+const ax=document.getElementById('axis');
+const drawAxis=()=>{const narrow=ax.clientWidth<420;ax.innerHTML=ticks.filter((t,i)=>!narrow||i%2==0).map(([d,s])=>`<span class="tick" style="left:${x(d)}%">${s}</span>`).join('')};
+const ro=new ResizeObserver(drawAxis);ro.observe(ax);
+}
+</script>
+</body>
+</html>
