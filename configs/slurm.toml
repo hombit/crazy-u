@@ -9,12 +9,34 @@ backend = "dask"
 n_jobs = -1         # tasks in flight: -1 = one per dask worker
 chunk_size = 10000
 seed = 42
+twin_fraction = 0.01
 
-[models.mdwarf_flare]
-num_samples = 1000000
-
+# Ordinary models: num_samples per OpSim, chosen for enough data (rates are not modelled).
+# "*" twins without num_samples get run.twin_fraction (default 1%) of their parent's count.
+[models.sn_ia_salt3]
+num_samples = 200000
+[models.sn_ia_arnett]
+num_samples = 200000
+[models.sn_ii]
+num_samples = 100000
 [models.lfbot]
-num_samples = 1000000
+num_samples = 100000
+[models.mdwarf_flare]
+num_samples = 100000
+[models.tde]
+num_samples = 100000
+[models.slsn]
+num_samples = 100000
+
+# "*" twins
+[models.sn_ia_salt3_early_uv]
+[models.sn_ii_shock_cooling]
+[models.unnova]
+[models.lfbot_minute_flares]
+[models.lfbot_late_plateau]
+[models.ldwarf_flare]
+[models.tde_uv]
+# Not available yet: sn_ia_kasen (LightCurveLynx PR #1038), agn and clagn (EzTaoX).
 
 [dask]
 cluster = "SLURMCluster"     # any dask_jobqueue class; "local" for a LocalCluster

@@ -93,3 +93,13 @@ def test_dask_local(opsim_dir, tmp_path):
     df = _read_all(done)
     assert sorted(df["object_id"]) == list(range(20))
     assert set(df["model"]) == {"constant"}
+
+
+def test_resolve_counts():
+    from crazy_u.cli import resolve_counts
+
+    counts = resolve_counts({"tde": {"num_samples": 1000}, "tde_uv": {}, "lfbot": {"num_samples": 50}, "lfbot_late_plateau": {}})
+    assert counts == {"tde": 1000, "tde_uv": 10, "lfbot": 50, "lfbot_late_plateau": 1}
+    assert resolve_counts({"tde": {"num_samples": 1000}, "tde_uv": {"num_samples": 300}})["tde_uv"] == 300
+    with pytest.raises(ValueError):
+        resolve_counts({"tde_uv": {}})

@@ -10,8 +10,9 @@ import logging
 import sys
 import tomllib
 
-from crazy_u.models import MODELS
+from crazy_u.models import MODELS, get_model
 from crazy_u.opsims import DEFAULT_OPSIMS, prefetch
+from crazy_u.rates import TWIN_FRACTION
 from crazy_u.runner import run_tasks
 from crazy_u.tasks import make_tasks
 
@@ -27,10 +28,31 @@ def cmd_prefetch(config, args):
     prefetch(config["opsims"], config["opsim_dir"], force=args.force)
 
 
+def resolve_counts(models_config, twin_fraction=TWIN_FRACTION):
+    """Number of objects per model and OpSim.
+
+    Rates are not modelled: ordinary models take num_samples from the config, chosen to give
+    enough data. A "*" twin without its own num_samples gets twin_fraction of its parent's.
+    """
+    counts = {}
+    for name, spec in models_config.items():
+        if "num_samples" in spec:
+            counts[name] = int(spec["num_samples"])
+            continue
+        parent = get_model(name).twin_of
+        if parent is None or parent not in models_config or "num_samples" not in models_config[parent]:
+            raise ValueError(f"{name}: set num_samples, or configure its parent model with num_samples")
+        counts[name] = max(1, round(twin_fraction * models_config[parent]["num_samples"]))
+    return counts
+
+
 def cmd_run(config, args):
     run = config.get("run", {})
+    counts = resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION))
+    for name, n in counts.items():
+        logging.info(f"{name}: {n} objects per OpSim")
     tasks = make_tasks(
-        {name: spec["num_samples"] for name, spec in config["models"].items()},
+        counts,
         config["opsims"],
         opsim_dir=config["opsim_dir"],
         output_dir=config["output_dir"],
