@@ -97,8 +97,10 @@ PRIORS = {
         "delta": 1.1,
     },
     "tde_analytical": {
-        "l0": ("uniform", dict(low=1.0, high=10.0)),
-        "t_0_turn": ("uniform", dict(low=1.0, high=10.0)),
+        # redback's l0 is L_bol at t = 1 s (L = l0 t^-5/3 after t_0_turn), so we sample the
+        # plateau luminosity L(t_0_turn) and derive l0 in _priors. Optical TDEs: 1e43-1e45 erg/s.
+        "log10_l_turn": ("uniform", dict(low=43.3, high=44.7)),
+        "t_0_turn": ("uniform", dict(low=10.0, high=30.0)),  # days, ~ TDE rise times
         "mej": ("uniform", dict(low=0.1, high=1.0)),
         "vej": ("uniform", dict(low=5000.0, high=15000.0)),
         "kappa": 0.34,
@@ -138,7 +140,17 @@ def _prior(value):
 
 
 def _priors(name):
-    return {key: _prior(value) for key, value in PRIORS[name].items()}
+    params = {key: _prior(value) for key, value in PRIORS[name].items()}
+    if "log10_l_turn" in params:
+        from lightcurvelynx.math_nodes.basic_math_node import BasicMathNode
+
+        params["l0"] = BasicMathNode(
+            "10.0 ** logl * (tturn * 86400.0) ** (5.0 / 3.0)",
+            logl=params.pop("log10_l_turn"),
+            tturn=params["t_0_turn"],
+            node_label=f"{name}_l0",
+        )
+    return params
 
 
 def _t0_sampler(survey, before=0.0):

@@ -25,7 +25,7 @@ num_samples = 100000
 # Drawn flares; only the ~13% with a visit within +-1 d are kept (drop_empty_rows).
 num_samples = 1000000
 [models.tde]
-num_samples = 100000
+num_samples = 200000
 [models.slsn]
 num_samples = 100000
 
