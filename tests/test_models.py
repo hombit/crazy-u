@@ -90,3 +90,22 @@ def test_kasen_companion_early_uv_excess(passbands):
 
     spec = get_model("sn_ia_kasen")
     assert spec.is_uv_anomaly and spec.twin_of == "sn_ia_arnett"
+
+
+def test_fast_lfbot_matches_parent_solver():
+    """The cached, precomputed ODE solve must reproduce LightCurveLynx's solver (from an early start)."""
+    from lightcurvelynx.models.lfbot_model import LFBOTModel
+
+    from crazy_u.lfbot import _ODE_START_S, FixedLFBOTModel
+
+    model = FixedLFBOTModel(t0=0.0, ra=0.0, dec=0.0, redshift=0.2, cosmology=Planck18, node_label="lfbot")
+    times = np.sort(np.random.default_rng(0).uniform(0.3, 300, 40)) * 86400
+    grid = np.concatenate([[0.5 * min(times.min(), _ODE_START_S)], times, [times.max()]])
+    for seed in range(3):
+        state = model.sample_parameters(num_samples=1, rng_info=np.random.default_rng(seed))
+        _, slow_ref = LFBOTModel._fbot_luminosity(model, grid, state)
+        _, fast = model._fbot_luminosity(times, state)
+        for ref, new in zip(slow_ref, fast):
+            ref = ref[1:-1]
+            keep = ref > 1e-6 * ref.max()
+            np.testing.assert_allclose(new[keep], ref[keep], rtol=1e-6)

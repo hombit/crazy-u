@@ -8,6 +8,7 @@ dask-jobqueue that means ``cores == processes``.
 
 from contextlib import contextmanager
 import logging
+import threading
 import traceback
 
 from crazy_u.tasks import run_task
@@ -23,8 +24,30 @@ def _safe_run_task(task, overwrite):
         return task, None, traceback.format_exc()
 
 
+def _monitor(client, stop, interval):
+    """Log the dask cluster's size, worker memory and task counts every interval seconds."""
+    while not stop.wait(interval):
+        try:
+            workers = client.scheduler_info(n_workers=-1)["workers"].values()
+        except Exception as err:  # the scheduler may be shutting down
+            logger.warning(f"monitor: {err!r}")
+            continue
+        if not workers:
+            logger.info("monitor: 0 workers")
+            continue
+        mem = sorted(w["metrics"]["memory"] / 1e9 for w in workers)
+        limit = min(w["memory_limit"] for w in workers) / 1e9
+        executing = sum(w["metrics"].get("task_counts", {}).get("executing", 0) for w in workers)
+        hosts = len({w["host"] for w in workers})
+        logger.info(
+            f"monitor: {len(mem)} workers on {hosts} nodes, {executing} tasks executing; worker RAM GB "
+            f"median {mem[len(mem) // 2]:.2f}, max {mem[-1]:.2f}, limit {limit:.2f}"
+        )
+
+
 @contextmanager
-def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None):
+def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None, monitor_interval=60,
+                allowed_failures=10):
     """A dask Client for a LocalCluster or any dask-jobqueue cluster class.
 
     Parameters
@@ -38,8 +61,17 @@ def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None):
         Passed to cluster.scale(), e.g. {"jobs": 10}.
     adapt : dict, optional
         Passed to cluster.adapt(), e.g. {"minimum_jobs": 0, "maximum_jobs": 50}.
+    monitor_interval : float
+        Seconds between log lines with the number of workers and nodes and worker memory;
+        0 disables them.
+    allowed_failures : int
+        How many worker deaths (e.g. out of memory, or a Slurm job ending) a task may cause
+        before dask gives up on it. Dask's default of 3 is low for many short Slurm jobs.
     """
+    import dask
     from dask.distributed import Client
+
+    dask.config.set({"distributed.scheduler.allowed-failures": allowed_failures})
 
     cluster_kwargs = dict(cluster_kwargs or {})
     if cluster == "local":
@@ -65,7 +97,13 @@ def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None):
 
     with cluster_obj, Client(cluster_obj) as client:
         logger.info("Dask dashboard: %s", client.dashboard_link)
-        yield client
+        stop = threading.Event()
+        if monitor_interval:
+            threading.Thread(target=_monitor, args=(client, stop, monitor_interval), daemon=True).start()
+        try:
+            yield client
+        finally:
+            stop.set()
 
 
 def run_tasks(tasks, *, backend="loky", n_jobs=1, overwrite=False, dask=None):
