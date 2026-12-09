@@ -2,6 +2,7 @@
 
     crazy-u-sim prefetch configs/local.toml   # download the OpSims (once, on a node with network)
     crazy-u-sim run configs/local.toml        # simulate; re-running skips finished chunks
+    crazy-u-sim status configs/local.toml --watch 10   # progress of a run, from any terminal
     crazy-u-sim list-models
 """
 
@@ -91,6 +92,54 @@ def check_manifest(output_dir, manifest, force=False):
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
+def _tasks(config):
+    run = config.get("run", {})
+    counts = resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION))
+    tasks = make_tasks(
+        counts,
+        config["opsims"],
+        opsim_dir=config["opsim_dir"],
+        output_dir=config["output_dir"],
+        chunk_size=run.get("chunk_size", 10_000),
+        base_seed=run.get("seed", 0),
+    )
+    return counts, tasks
+
+
+def _bar(done, total, width=30):
+    filled = round(width * done / total) if total else width
+    return f"[{'#' * filled}{'.' * (width - filled)}] {done:>5}/{total:<5} {100 * done / max(total, 1):5.1f}%"
+
+
+def status_report(config):
+    """Text report of finished chunks (parquet files on disk) per OpSim and per model."""
+    _, tasks = _tasks(config)
+    done = {task: task.output_path.exists() for task in tasks}
+    lines = [f"{config['output_dir']}: {_bar(sum(done.values()), len(tasks))}", "", "by OpSim:"]
+    width = max(len(name) for name in config["opsims"] + list(config["models"]))
+    for opsim in config["opsims"]:
+        sub = [ok for task, ok in done.items() if task.opsim == opsim]
+        lines.append(f"  {opsim:<{width}} {_bar(sum(sub), len(sub))}")
+    lines += ["", "by model:"]
+    for model in config["models"]:
+        sub = [ok for task, ok in done.items() if task.model == model]
+        lines.append(f"  {model:<{width}} {_bar(sum(sub), len(sub))}")
+    return "\n".join(lines)
+
+
+def cmd_status(config, args):
+    import time
+
+    while True:
+        report = status_report(config)
+        if args.watch:
+            print("\033[2J\033[H" + time.strftime("%H:%M:%S") + f"  (every {args.watch:g} s, Ctrl-C to stop)\n")
+        print(report, flush=True)
+        if not args.watch:
+            return 0
+        time.sleep(args.watch)
+
+
 def cmd_run(config, args):
     run = config.get("run", {})
     counts = resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION))
@@ -137,6 +186,9 @@ def main(argv=None):
     p.add_argument("--overwrite", action="store_true", help="re-simulate finished chunks")
     p.add_argument("--force-resume", action="store_true",
                    help="keep finished chunks even if the code or settings changed since they were made")
+    p = sub.add_parser("status", help="show how many chunks of a run are finished")
+    p.add_argument("config")
+    p.add_argument("--watch", type=float, default=0, metavar="SECONDS", help="refresh every SECONDS")
     sub.add_parser("list-models")
     args = parser.parse_args(argv)
 
@@ -152,6 +204,11 @@ def main(argv=None):
         config = load_config(args.config)
     if args.command == "prefetch":
         return cmd_prefetch(config, args)
+    if args.command == "status":
+        try:
+            return cmd_status(config, args)
+        except KeyboardInterrupt:
+            return 0
     return cmd_run(config, args)
 
 

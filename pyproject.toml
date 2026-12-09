@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "lightcurvelynx",
     "joblib",
+    "tqdm",
     "nested-pandas",
     "pyarrow",
     "numpy",
@@ -37,3 +38,7 @@ packages = ["src/crazy_u"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv.sources]
+# Kasen (2010) SN Ia companion model, LightCurveLynx PR #1038; back to PyPI once merged.
+lightcurvelynx = { git = "https://github.com/lincc-frameworks/lightcurvelynx", branch = "infant-ia" }

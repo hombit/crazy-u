@@ -84,7 +84,7 @@ def run_tasks(tasks, *, backend="loky", n_jobs=1, overwrite=False, dask=None):
     from joblib import Parallel, delayed, parallel_config
 
     if backend == "sequential":
-        results = [_safe_run_task(task, overwrite) for task in tasks]
+        results = _collect((_safe_run_task(task, overwrite) for task in tasks), len(tasks))
         return _summarize(results)
 
     calls = (delayed(_safe_run_task)(task, overwrite) for task in tasks)
@@ -100,12 +100,24 @@ def run_tasks(tasks, *, backend="loky", n_jobs=1, overwrite=False, dask=None):
 
 
 def _collect(results_iter, total):
+    """Gather results as they finish, with a progress bar (ETA, failures) on stderr.
+
+    Each finished task is also logged, so a log file shows progress without the bar.
+    """
+    from tqdm import tqdm
+    from tqdm.contrib.logging import logging_redirect_tqdm
+
     results = []
-    for i, result in enumerate(results_iter, 1):
-        task, _, error = result
-        status = "FAILED" if error else "ok"
-        logger.info(f"[{i}/{total}] {task.model} / {task.opsim} / chunk {task.chunk}: {status}")
-        results.append(result)
+    failed = 0
+    with logging_redirect_tqdm(), tqdm(total=total, unit="task", dynamic_ncols=True) as bar:
+        for i, result in enumerate(results_iter, 1):
+            task, _, error = result
+            failed += error is not None
+            status = "FAILED" if error else "ok"
+            logger.info(f"[{i}/{total}] {task.model} / {task.opsim} / chunk {task.chunk}: {status}")
+            bar.set_postfix_str(f"{task.model} / {task.opsim}" + (f", {failed} failed" if failed else ""))
+            bar.update()
+            results.append(result)
     return results
 
 

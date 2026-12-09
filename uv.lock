@@ -657,6 +657,7 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "sncosmo" },
+    { name = "tqdm" },
 ]
 
 [package.optional-dependencies]
@@ -674,7 +675,7 @@ requires-dist = [
     { name = "dask", extras = ["distributed"], marker = "extra == 'dask'" },
     { name = "dask-jobqueue", marker = "extra == 'dask'" },
     { name = "joblib" },
-    { name = "lightcurvelynx" },
+    { name = "lightcurvelynx", git = "https://github.com/lincc-frameworks/lightcurvelynx?branch=infant-ia" },
     { name = "nested-pandas" },
     { name = "numpy" },
     { name = "pandas" },
@@ -683,6 +684,7 @@ requires-dist = [
     { name = "redback", specifier = ">=1.22.0" },
     { name = "scipy" },
     { name = "sncosmo" },
+    { name = "tqdm" },
 ]
 provides-extras = ["dask", "dev"]
 
@@ -1295,8 +1297,8 @@ wheels = [
 
 [[package]]
 name = "lightcurvelynx"
-version = "0.8.3"
-source = { registry = "https://pypi.org/simple" }
+version = "0.8.4.dev15+gf0d304929"
+source = { git = "https://github.com/lincc-frameworks/lightcurvelynx?branch=infant-ia#f0d3049294da1c6885f93153a5253b1851ef6c15" }
 dependencies = [
     { name = "astropy" },
     { name = "astroquery" },
@@ -1318,10 +1320,6 @@ dependencies = [
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "sncosmo" },
     { name = "tqdm" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c3/b2/14d7ade3c9562092fd6f235556bd1b5dd12bc79de66b0867538e3f4cc4dd/lightcurvelynx-0.8.3.tar.gz", hash = "sha256:98218c3aab6f5e4ff82bf928a3fec57e568b23cd5655039b18f7e071cb7fc551", size = 14022361, upload-time = "2026-12-08T19:02:09.43Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/83/a5/75c329b271a6bcec4ffd8439739b89a695bfa0c97c046fceb5631e1d782e/lightcurvelynx-0.8.3-py3-none-any.whl", hash = "sha256:5cd5ad3c25c0ac2b73b479d8100a3c58062ead0d5fd00fb20a21b405e6021a8c", size = 353085, upload-time = "2026-12-08T19:02:07.661Z" },
 ]
 
 [[package]]

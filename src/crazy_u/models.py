@@ -288,16 +288,44 @@ def sn_ia_arnett(survey):
     return _redback(survey, "type_1a", "sn_ia", "type_1a", "arnett", t0_before=30.0)
 
 
-@register_model("sn_ia_kasen", rate_class="sn_ia", twin_of="sn_ia_salt3", obs_time_window_offset=(1e-3, 20.0))
+KASEN_COMPANIONS = ("a5e11", "a2e12", "a2e13")  # 2 Msun MS, 6 Msun MS, 1 Msun red giant
+
+
+@register_model("sn_ia_kasen", rate_class="sn_ia", twin_of="sn_ia_arnett", obs_time_window_offset=(1e-3, 200.0))
 def sn_ia_kasen(survey):
-    """* SN Ia with companion interaction, Kasen (2010) grid (LightCurveLynx PR #1038)."""
-    try:
-        from lightcurvelynx.models.kasen_ia_companion import KasenIaCompanionModel  # noqa: F401
-    except ImportError as err:
-        raise NotImplementedError(
-            "sn_ia_kasen needs the Kasen companion model from LightCurveLynx PR #1038"
-        ) from err
-    raise NotImplementedError("sn_ia_kasen: wire up KasenIaCompanionModel once the PR is merged")
+    """* SN Ia with ejecta-companion interaction: Kasen (2010) excess on an Arnett SN Ia.
+
+    LightCurveLynx's KasenIaCompanionModel (PR #1038) adds the interaction excess of the
+    Kasen (2010) grid (first ~10 d) to a redback Arnett model, so the parent is sn_ia_arnett.
+    The companion is drawn uniformly from the three in the grid and the viewing angle
+    isotropically (the model's default); the Arnett population follows PRIORS["type_1a"]
+    (M_Ni 0.3-0.8 Msun in 1.0-1.4 Msun of ejecta). t0 is the explosion time.
+    """
+    from astropy.cosmology import Planck18
+    from lightcurvelynx.models.kasen_ia_companion import KasenIaCompanionModel
+    from lightcurvelynx.models.multi_object_model import RandomMultiObjectModel
+
+    from crazy_u.rates import redshift_sampler
+
+    radec = _radec(survey, "kasen_radec")
+    redshift = redshift_sampler("sn_ia")
+    t0 = _t0_sampler(survey, before=30.0)
+    shared = dict(
+        nickel_mass=_prior(("uniform", dict(low=0.3, high=0.8))),
+        ejecta_mass=_prior(("uniform", dict(low=1.0, high=1.4))),
+        kinetic_energy=_prior(("uniform", dict(low=0.8e51, high=1.5e51))),
+    )
+    components = [
+        _with_igm(
+            KasenIaCompanionModel(
+                companion, t0=t0, ra=radec.ra, dec=radec.dec, redshift=redshift, cosmology=Planck18,
+                node_label=f"kasen_{companion}", **shared,
+            )
+        )
+        for companion in KASEN_COMPANIONS
+    ]
+    # IGM on each component: see sn_ii.
+    return RandomMultiObjectModel(components, ra=radec.ra, dec=radec.dec, t0=t0, redshift=redshift, node_label="source")
 
 
 # --------------------------------------------------------------------------------------

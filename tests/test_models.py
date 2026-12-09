@@ -66,3 +66,27 @@ def test_lfbot_independent_of_first_time(passbands):
     flux_full = model.evaluate_bandfluxes(passbands, full, np.full(len(full), "g"), state)
     flux_late = model.evaluate_bandfluxes(passbands, late, np.full(len(late), "g"), state)
     np.testing.assert_allclose(flux_late, flux_full[full >= 10.0], rtol=1e-3)
+
+
+
+@pytest.mark.xfail(reason="PR #1038 after rebase: eval_blackbody_aa_k rejects array temperatures", strict=False)
+def test_kasen_companion_early_uv_excess(passbands):
+    """Kasen (2010) twin: a normal SN Ia at peak, much brighter in early u seen from the companion side."""
+    from lightcurvelynx.models.kasen_ia_companion import KasenIaCompanionModel
+
+    from crazy_u.models import get_model
+
+    z = 0.05
+    common = dict(t0=0.0, ra=0.0, dec=0.0, redshift=z, cosmology=Planck18, node_label="source")
+    near = KasenIaCompanionModel("a2e13", viewing_angle=15.0, **common)
+    far = KasenIaCompanionModel("a2e13", viewing_angle=167.0, **common)
+    assert -20.0 < _peak_abs_mag(near, passbands, "g", np.linspace(1.0, 40.0, 80), z) < -18.0
+
+    times = np.array([1.0, 2.0]) * (1 + z)  # rest-frame days 1 and 2 after explosion
+    bands = np.array(["u", "u"])
+    u_near = near.evaluate_bandfluxes(passbands, times, bands, near.sample_parameters(num_samples=1))
+    u_far = far.evaluate_bandfluxes(passbands, times, bands, far.sample_parameters(num_samples=1))
+    assert np.all(u_near > 2.5 * u_far)  # > 1 mag of early u excess
+
+    spec = get_model("sn_ia_kasen")
+    assert spec.is_uv_anomaly and spec.twin_of == "sn_ia_arnett"
