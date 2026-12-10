@@ -14,8 +14,8 @@ twin_fraction = 0.01
 # "*" twins without num_samples get run.twin_fraction (default 1%) of their parent's count.
 [models.sn_ia_salt3]
 num_samples = 2000
-# [models.sn_ia_arnett]  # skipped for now, with its sn_ia_kasen twin
-# num_samples = 2000
+[models.sn_ia_arnett]
+num_samples = 2000
 [models.sn_ii]
 num_samples = 1000
 [models.lfbot]
@@ -30,7 +30,7 @@ num_samples = 1000
 
 # "*" twins
 [models.sn_ia_salt3_early_uv]
-# [models.sn_ia_kasen]  # Kasen model fails on the rebased PR branch (array blackbody)
+[models.sn_ia_kasen]
 [models.sn_ii_shock_cooling]
 [models.unnova]
 [models.lfbot_minute_flares]

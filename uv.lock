@@ -1297,8 +1297,8 @@ wheels = [
 
 [[package]]
 name = "lightcurvelynx"
-version = "0.8.4.dev15+gf0d304929"
-source = { git = "https://github.com/lincc-frameworks/lightcurvelynx?branch=infant-ia#f0d3049294da1c6885f93153a5253b1851ef6c15" }
+version = "0.8.4.dev16+g611cb9d12"
+source = { git = "https://github.com/lincc-frameworks/lightcurvelynx?branch=infant-ia#611cb9d1247040905beac87b9e1225738cb79137" }
 dependencies = [
     { name = "astropy" },
     { name = "astroquery" },

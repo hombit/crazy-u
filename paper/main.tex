@@ -106,9 +106,8 @@ applied \todo{add Milky Way dust, which matters most in \textit{u}}.
 and, as a physics-based cross-check, an \citet{Arnett1982} model. SNe~Ia with a
 non-degenerate companion add the ejecta--companion interaction excess of the
 \citet{Kasen2010} spectral grid (the flux above that of the least favorable viewing angle)
-to an Arnett model; the companion (a 2 or 6\,$M_\odot$ main-sequence star or a 1\,$M_\odot$
-red giant) is drawn at random and the viewing angle isotropically. Seen from the companion
-side, the red giant adds about 3\,mag in \textit{u} one day after explosion and 1.7\,mag
+to the same Arnett model as the parent population, for the 1\,$M_\odot$ red-giant companion
+of the grid at an isotropic viewing angle. Seen from the companion side, it adds about 3\,mag in \textit{u} one day after explosion and 1.7\,mag
 after three days; the excess is gone by maximum light. The Arnett model's
 blackbody is suppressed blueward of 3000\,\AA, following \citet{Nicholl2017}: a pure
 blackbody would overpredict the UV of a line-blanketed SN~Ia. Ordinary SNe~II use the
@@ -304,7 +303,7 @@ Class & Base model & UV change & Window & $f(z)$ & $z_\mathrm{max}$\\
 SN Ia & SALT3 \citep{Kenworthy2021} & none & --- & $(1+z)^{1.5}$ & 0.3\\
 $\star$ SN Ia, early UV & SALT3 & $+2\,u$ & $-18$ to $-15$ & as parent & 0.3\\
 SN Ia (cross-check) & Arnett \citep{Arnett1982}, UV cutoff at 3000\,\AA & none & --- & $(1+z)^{1.5}$ & 0.3\\
-$\star$ SN Ia, companion & Arnett + \citet{Kasen2010} interaction, 3 companions, isotropic view & built in & first $\sim$5\,d & as parent & 0.3\\
+$\star$ SN Ia, companion & Arnett + \citet{Kasen2010} interaction, red-giant companion, isotropic view & built in & first $\sim$5\,d & as parent & 0.3\\
 SN II & V19 templates \citep{Vincenzi2019} & none & --- & SFR & 0.15\\
 $\star$ SN II, shock cooling & \citet{Sapir2017} + Arnett & built in & first 1--5\,d & as parent & 0.15\\
 $\star$ Unnova & weak shock cooling \citep{Piro2013,Piro2021}, $M\approx-10.5$ to $-12$ & $-1\,u$ & 10 to 365 & as parent & 0.03\\

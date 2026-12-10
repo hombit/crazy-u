@@ -69,7 +69,6 @@ def test_lfbot_independent_of_first_time(passbands):
 
 
 
-@pytest.mark.xfail(reason="PR #1038 after rebase: eval_blackbody_aa_k rejects array temperatures", strict=False)
 def test_kasen_companion_early_uv_excess(passbands):
     """Kasen (2010) twin: a normal SN Ia at peak, much brighter in early u seen from the companion side."""
     from lightcurvelynx.models.kasen_ia_companion import KasenIaCompanionModel

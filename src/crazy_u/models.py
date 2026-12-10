@@ -203,7 +203,7 @@ def _with_igm(model):
     return model
 
 
-def _redback(survey, source, rate_class, priors_name, label, *, t0_before=0.0):
+def _redback(survey, source, rate_class, priors_name, label, *, t0_before=0.0, node_label="source"):
     """A redback model with placeholder priors, rate-class redshifts and IGM absorption."""
     from lightcurvelynx.models.redback_models import RedbackWrapperModel
 
@@ -218,7 +218,7 @@ def _redback(survey, source, rate_class, priors_name, label, *, t0_before=0.0):
         ra=radec.ra,
         dec=radec.dec,
         phase_bounds=(1e-3, None),
-        node_label="source",
+        node_label=node_label,
     )
     return _with_igm(model)
 
@@ -300,44 +300,33 @@ def sn_ia_arnett(survey):
     return _redback(survey, "type_1a", "sn_ia", "type_1a", "arnett", t0_before=30.0)
 
 
-KASEN_COMPANIONS = ("a5e11", "a2e12", "a2e13")  # 2 Msun MS, 6 Msun MS, 1 Msun red giant
+KASEN_COMPANION = "a2e13"  # 1 Msun red giant at 2e13 cm: the strongest, longest UV excess of the grid
 
 
 @register_model("sn_ia_kasen", rate_class="sn_ia", twin_of="sn_ia_arnett", obs_time_window_offset=(1e-3, 200.0))
 def sn_ia_kasen(survey):
-    """* SN Ia with ejecta-companion interaction: Kasen (2010) excess on an Arnett SN Ia.
+    """* SN Ia with ejecta-companion interaction: sn_ia_arnett plus the Kasen (2010) excess.
 
-    LightCurveLynx's KasenIaCompanionModel (PR #1038) adds the interaction excess of the
-    Kasen (2010) grid (first ~10 d) to a redback Arnett model, so the parent is sn_ia_arnett.
-    The companion is drawn uniformly from the three in the grid and the viewing angle
-    isotropically (the model's default); the Arnett population follows PRIORS["type_1a"]
-    (M_Ni 0.3-0.8 Msun in 1.0-1.4 Msun of ejecta). t0 is the explosion time.
+    The twin is exactly the parent (redback type_1a with PRIORS["type_1a"], the same
+    redshift, t0 and position) plus the interaction excess of LightCurveLynx's
+    KasenIaCompanionModel (PR #1038) alone (arnett_amplitude=0): max(K(theta) - K(theta_max), 0)
+    for the red-giant companion of the Kasen (2010) grid, which lasts the first ~10 d after
+    explosion; the viewing angle is isotropic (the model's default). The model's own Arnett
+    baseline is not used: it differs from redback type_1a (no UV cutoff or line, other
+    kappa_gamma and temperature floor), so the twin would differ from its parent by more than
+    the interaction. t0 is the explosion time.
     """
     from astropy.cosmology import Planck18
     from lightcurvelynx.models.kasen_ia_companion import KasenIaCompanionModel
-    from lightcurvelynx.models.multi_object_model import RandomMultiObjectModel
+    from lightcurvelynx.models.multi_object_model import AdditiveMultiObjectModel
 
-    from crazy_u.rates import redshift_sampler
-
-    radec = _radec(survey, "kasen_radec")
-    redshift = redshift_sampler("sn_ia")
-    t0 = _t0_sampler(survey, before=30.0)
-    shared = dict(
-        nickel_mass=_prior(("uniform", dict(low=0.3, high=0.8))),
-        ejecta_mass=_prior(("uniform", dict(low=1.0, high=1.4))),
-        kinetic_energy=_prior(("uniform", dict(low=0.8e51, high=1.5e51))),
+    parent = _redback(survey, "type_1a", "sn_ia", "type_1a", "kasen", t0_before=30.0, node_label="kasen_parent")
+    shared = dict(t0=parent.t0, ra=parent.ra, dec=parent.dec, redshift=parent.redshift)
+    excess = KasenIaCompanionModel(
+        KASEN_COMPANION, arnett_amplitude=0.0, cosmology=Planck18, node_label="kasen_excess", **shared
     )
-    components = [
-        _with_igm(
-            KasenIaCompanionModel(
-                companion, t0=t0, ra=radec.ra, dec=radec.dec, redshift=redshift, cosmology=Planck18,
-                node_label=f"kasen_{companion}", **shared,
-            )
-        )
-        for companion in KASEN_COMPANIONS
-    ]
     # IGM on each component: see sn_ii.
-    return RandomMultiObjectModel(components, ra=radec.ra, dec=radec.dec, t0=t0, redshift=redshift, node_label="source")
+    return AdditiveMultiObjectModel([parent, _with_igm(excess)], node_label="source", **shared)
 
 
 # --------------------------------------------------------------------------------------

@@ -1,0 +1,40 @@
+# Larger local run (10x local.toml counts, new seed): loky processes on this machine.
+opsim_dir = "data/opsim"
+output_dir = "output/local_s43"
+# opsims = [...]  # default: all four v5.3.7 runs, see crazy_u/opsims.py
+
+[run]
+backend = "loky"   # "sequential", "loky" or "dask"
+n_jobs = 8
+chunk_size = 1000
+seed = 43
+twin_fraction = 0.01
+
+# Ordinary models: num_samples per OpSim, chosen for enough data (rates are not modelled).
+# "*" twins without num_samples get run.twin_fraction (default 1%) of their parent's count.
+[models.sn_ia_salt3]
+num_samples = 20000
+[models.sn_ia_arnett]
+num_samples = 20000
+[models.sn_ii]
+num_samples = 10000
+[models.lfbot]
+num_samples = 10000
+[models.mdwarf_flare]
+# Drawn flares; only the ~13% with a visit within +-1 d are kept (drop_empty_rows).
+num_samples = 100000
+[models.tde]
+num_samples = 20000
+[models.slsn]
+num_samples = 10000
+
+# "*" twins
+[models.sn_ia_salt3_early_uv]
+[models.sn_ia_kasen]
+[models.sn_ii_shock_cooling]
+[models.unnova]
+[models.lfbot_minute_flares]
+[models.lfbot_late_plateau]
+[models.ldwarf_flare]
+[models.tde_uv]
+# Not available yet: agn and clagn (EzTaoX).
