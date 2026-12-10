@@ -16,6 +16,8 @@ dependencies = [
     "sncosmo",
     "redback>=1.22.0",
     "light-curve>=0.14",
+    "coniferest>=0.2.4",
+    "matplotlib>=3.11.2",
 ]
 
 [project.optional-dependencies]

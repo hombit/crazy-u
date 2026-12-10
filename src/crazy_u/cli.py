@@ -4,6 +4,8 @@
     crazy-u-sim run configs/local.toml        # simulate; re-running skips finished chunks
     crazy-u-sim status configs/local.toml --watch 10   # progress of a run, from any terminal
     crazy-u-sim features configs/local.toml   # light-curve features of the finished chunks
+    crazy-u-sim isoforest                     # IsolationForest anomaly ranks per OpSim and class
+    crazy-u-sim plot-detection output/detection/isoforest   # rank-metric figure, <dir>.png
     crazy-u-sim list-models
 """
 
@@ -160,8 +162,8 @@ def cmd_run(config, args):
 def features_dir(config):
     """Feature output directory: features.output_dir, or "features" next to the light curves'.
 
-    Light curves live in <output>/lightcurves, so features go to <output>/features, with the
-    same <opsim>/seed<N>/<model>/chunk-NNNNN.parquet layout.
+    Light curves live in <output>/lightcurves, so features go to <output>/features, one file
+    per run: <opsim>/seed<N>.parquet.
     """
     from pathlib import Path
 
@@ -170,38 +172,60 @@ def features_dir(config):
 
 
 def cmd_features(config, args):
-    from crazy_u.features import FEATURE_MODULES, feature_names, make_feature_tasks
+    from crazy_u.features import (
+        FEATURE_MODULES,
+        feature_names,
+        read_manifest,
+        write_run_features,
+    )
 
-    run = config.get("run", {})
-    seed = run.get("seed", 0)
+    seed = config.get("run", {}).get("seed", 0)
+    n_jobs = config.get("features", {}).get("n_jobs", -1)
     base = {
         "code_hash": code_hash(FEATURE_MODULES),
         "features": feature_names(),
         **environment(("light-curve", "nested-pandas", "pyarrow", "numpy")),
     }
-    tasks = []
     for opsim in config["opsims"]:
         sim_dir = run_dir(config["output_dir"], opsim, seed)
-        out = run_dir(features_dir(config), opsim, seed)
+        path = features_dir(config) / opsim / f"seed{seed}.parquet"
+        if path.exists() and not args.overwrite:
+            old = read_manifest(path) or {}
+            stale = [key for key in ("code_hash", "features", "light-curve") if old.get(key) != base[key]]
+            if stale:
+                raise SystemExit(f"{path} was made with other {', '.join(stale)}: use --overwrite")
+            logger.info(f"{path} exists, skipping")
+            continue
         sim_manifest = sim_dir / "manifest.json"
         manifest = {
             **base,
             "simulation_dir": str(sim_dir),
             "simulation_manifest": json.loads(sim_manifest.read_text()) if sim_manifest.exists() else None,
         }
-        check_manifest(out, manifest, keys=("code_hash", "features", "light-curve"),
-                       force=args.overwrite or args.force_resume)
-        tasks += make_feature_tasks(sim_dir, out, seed=seed, models=args.models)
-    logger.info(f"{len(tasks)} feature tasks: {config['output_dir']} -> {features_dir(config)}, seed {seed}")
-    done, failed = run_tasks(
-        tasks,
-        backend=run.get("backend", "loky"),
-        n_jobs=run.get("n_jobs", 1),
-        overwrite=args.overwrite,
-        dask=config.get("dask"),
+        write_run_features(sim_dir, path, seed, manifest, n_jobs=n_jobs)
+    return 0
+
+
+def cmd_isoforest(args):
+    from crazy_u.detect import run_isolation_forest
+
+    run_isolation_forest(
+        args.features_dir, args.output_dir, args.opsims,
+        n_forests=args.n_forests, n_trees=args.n_trees, n_subsamples=args.n_subsamples,
+        n_jobs=args.n_jobs, overwrite=args.overwrite,
     )
-    print(f"{len(done)} tasks done, {len(failed)} failed")
-    return 1 if failed else 0
+    return 0
+
+
+def cmd_plot_detection(args):
+    from pathlib import Path
+
+    from crazy_u.plots import plot_rank_metrics
+
+    results = Path(args.results_dir)
+    path = plot_rank_metrics(results, args.output or results.with_suffix(".png"), title=args.title)
+    print(path)
+    return 0
 
 
 def main(argv=None):
@@ -215,12 +239,22 @@ def main(argv=None):
     p.add_argument("--overwrite", action="store_true", help="re-simulate finished chunks")
     p.add_argument("--force-resume", action="store_true",
                    help="keep finished chunks even if the code or settings changed since they were made")
-    p = sub.add_parser("features", help="extract light-curve features of the finished simulation chunks")
+    p = sub.add_parser("features", help="extract light-curve features: one file per OpSim and seed")
     p.add_argument("config")
-    p.add_argument("--models", nargs="+", help="only these models (default: all simulated)")
     p.add_argument("--overwrite", action="store_true", help="recompute existing feature files")
-    p.add_argument("--force-resume", action="store_true",
-                   help="keep existing feature files even if the code or settings changed")
+    p = sub.add_parser("isoforest", help="IsolationForests trained on normal classes, ranks of each anomaly class")
+    p.add_argument("--features-dir", default="output/features")
+    p.add_argument("--output-dir", default="output/detection/isoforest")
+    p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
+    p.add_argument("--n-trees", type=int, default=5000)
+    p.add_argument("--n-subsamples", type=int, default=4098)
+    p.add_argument("--n-forests", type=int, default=1, help="forests with random seeds 0..n-1")
+    p.add_argument("--n-jobs", type=int, default=-1)
+    p.add_argument("--overwrite", action="store_true")
+    p = sub.add_parser("plot-detection", help="rank-metric figure of a detection results directory")
+    p.add_argument("results_dir")
+    p.add_argument("--output", help="default: <results_dir>.png")
+    p.add_argument("--title")
     p = sub.add_parser("status", help="show how many chunks of a run are finished")
     p.add_argument("config")
     p.add_argument("--watch", type=float, default=0, metavar="SECONDS", help="refresh every SECONDS")
@@ -233,6 +267,10 @@ def main(argv=None):
             twin = f" [twin of {spec.twin_of}]" if spec.twin_of else ""
             print(f"{name}{twin}: {(spec.factory.__doc__ or '').strip().splitlines()[0]}")
         return 0
+    if args.command == "isoforest":
+        return cmd_isoforest(args)
+    if args.command == "plot-detection":
+        return cmd_plot_detection(args)
     if args.command == "prefetch" and args.config is None:
         config = {"opsims": list(DEFAULT_OPSIMS), "opsim_dir": "data/opsim"}
     else:

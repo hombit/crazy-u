@@ -1,12 +1,17 @@
 """Light-curve features of the simulated chunks, with the light-curve package.
 
-One feature task per simulation chunk, written to the same layout as the light curves:
+One parquet file per run (one OpSim, one seed), with one row group per model:
 
-    <features_dir>/<opsim>/seed<N>/<model>/chunk-<NNNNN>.parquet
+    <features_dir>/<opsim>/seed<N>.parquet
 
-so that one OpSim's features of all seeds are read from <features_dir>/<opsim>.
-Each row is one simulated object with at least one observation (never observed objects
-are skipped): ``seed``, ``object_id``, ``model``, ``opsim``, ``is_uv_anomaly`` (``seed`` and
+so that one OpSim's features of all seeds are read from <features_dir>/<opsim>. The run's
+manifest (code hash, feature names, versions, the simulation manifest) is stored in the
+file's key-value metadata under MANIFEST_KEY. Simulation chunks are read one at a time and
+light-curve's ``many`` parallelizes over objects with threads.
+
+Observations with null or NaN time, flux or error are dropped (some models give NaN fluxes
+where they are undefined, e.g. lfbot_late_plateau years after the burst). Each row is one
+simulated object with at least one remaining observation (never observed objects are skipped): ``seed``, ``object_id``, ``model``, ``opsim``, ``is_uv_anomaly`` (``seed`` and
 ``object_id`` together identify an object within a model and OpSim), ``meta_*`` columns for
 selection cuts (observation and S/N > 5 detection counts per band: they describe the cadence,
 so they are not meant as anomaly-detection features), and float32 feature columns, listed by
@@ -19,16 +24,14 @@ duration, time intervals) are deliberately left out, so that the detection compa
 physics seen through different cadences rather than the cadences themselves.
 """
 
+import json
 import logging
 import os
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.compute as pc
-
-from crazy_u.tasks import write_parquet_atomic
+import pyarrow.parquet as pq
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +44,10 @@ FEATURE_MODULES = ("features",)
 
 BANDS = ("u", "g", "r", "i", "z", "y")
 COLOR_PAIRS = (("u", "g"), ("g", "r"), ("r", "i"), ("i", "z"), ("z", "y"))
-BAZIN_BANDS = ("r", "u")
 DETECTION_SNR = 5.0
 ARROW_FIELDS = {"t": "mjd", "m": "flux", "sigma": "fluxerr", "band": "filter"}
 ID_COLUMNS = ("object_id", "model", "opsim", "is_uv_anomaly")
+MANIFEST_KEY = b"crazy_u_manifest"
 _MAG_PER_LN = 2.5 / np.log(10.0)
 
 
@@ -65,10 +68,10 @@ def _band_extractor():
 
 
 def _bazin_extractor():
-    """Bazin fits in BAZIN_BANDS with the Ceres solver."""
+    """Bazin fits in each of BANDS with the Ceres solver."""
     import light_curve as licu
 
-    return licu.BazinFit("ceres", bands=list(BAZIN_BANDS))
+    return licu.BazinFit("ceres", bands=list(BANDS))
 
 
 def _color_names():
@@ -90,60 +93,26 @@ def feature_names():
     ]
 
 
-def _select_bands(lcs, bands):
-    """The same light curves (a non-null list<struct> array) with only observations in bands."""
-    values = lcs.flatten()
-    keep = pc.is_in(values.field("filter"), value_set=pa.array(bands, values.field("filter").type))
-    parents = pc.list_parent_indices(lcs).filter(keep)
-    counts = np.bincount(parents.to_numpy(zero_copy_only=False), minlength=len(lcs))
-    offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-    return pa.LargeListArray.from_arrays(pa.array(offsets), values.filter(keep))
-
-
-def _per_band_stats(lcs):
+def _per_band_stats(nf):
     """Per-object, per-band statistics as (n_objects, n_bands) arrays, NaN where a band is empty.
 
     Returns peak and median flux, median flux error, and the numbers of observations and of
-    S/N > DETECTION_SNR detections.
+    S/N > DETECTION_SNR detections. nf must have a unique index.
     """
-    values = lcs.flatten()
-    flux = values.field("flux")
-    fluxerr = values.field("fluxerr")
-    table = pa.table(
-        {
-            "row": pc.list_parent_indices(lcs),
-            "band": values.field("filter"),
-            "flux": flux,
-            "fluxerr": fluxerr,
-            "det": pc.cast(pc.greater(pc.divide(flux, fluxerr), DETECTION_SNR), pa.int64()),
-        }
+    flat = nf["lightcurve"].nest.to_flat(columns=["filter", "flux", "fluxerr"])
+    flat = flat.assign(det=flat["flux"] / flat["fluxerr"] > DETECTION_SNR)
+    grouped = flat.groupby([flat.index, "filter"]).agg(
+        max=("flux", "max"),
+        median=("flux", "median"),
+        err=("fluxerr", "median"),
+        n_obs=("flux", "size"),
+        n_det=("det", "sum"),
     )
-    grouped = table.group_by(["row", "band"]).aggregate(
-        [
-            ("flux", "max"),
-            ("flux", "approximate_median"),
-            ("fluxerr", "approximate_median"),
-            ("flux", "count"),
-            ("det", "sum"),
-        ]
-    )
-    rows = grouped["row"].to_numpy()
-    band_index = {band: i for i, band in enumerate(BANDS)}
-    cols = np.array([band_index.get(b, -1) for b in grouped["band"].to_pylist()])
-    known = cols >= 0
-    rows, cols = rows[known], cols[known]
     stats = {}
-    for name, column in (
-        ("max", "flux_max"),
-        ("median", "flux_approximate_median"),
-        ("err", "fluxerr_approximate_median"),
-        ("n_obs", "flux_count"),
-        ("n_det", "det_sum"),
-    ):
-        fill = 0.0 if name.startswith("n_") else np.nan
-        out = np.full((len(lcs), len(BANDS)), fill)
-        out[rows, cols] = grouped[column].to_numpy()[known]
-        stats[name] = out
+    for name in grouped.columns:
+        fill = 0 if name.startswith("n_") else np.nan
+        table = grouped[name].unstack("filter").reindex(index=nf.index, columns=list(BANDS))
+        stats[name] = table.fillna(fill).to_numpy(dtype=float)
     return stats
 
 
@@ -171,25 +140,23 @@ def _bazin_derived(bazin, names):
     return np.stack([dt0, color], axis=1)
 
 
-def extract_features(lcs, n_jobs=1):
-    """Features of a light-curve array: (n_objects, n_features) float32 and a dict of meta columns.
+def extract_features(nf, n_jobs=1):
+    """Features of light curves: (n_objects, n_features) float32 and a dict of meta columns.
 
     Parameters
     ----------
-    lcs : pyarrow.Array
-        list<struct<mjd, filter, flux, fluxerr, ...>> without nulls, one non-empty, time-sorted
-        light curve per object. Features that cannot be computed are NaN.
+    nf : nested_pandas.NestedFrame
+        With a "lightcurve" nested column (mjd, filter, flux, fluxerr, ...): one non-empty,
+        time-sorted light curve per row, without null or NaN values, and a unique index.
+        Features that cannot be computed are NaN.
     n_jobs : int
-        Threads for light-curve's ``many``; keep 1 when tasks already run in parallel.
+        Threads for light-curve's ``many``; -1 for all cores.
     """
-    if lcs.null_count:
-        raise ValueError("extract_features needs light curves without nulls")
-    band_features = _band_extractor().many(lcs, arrow_fields=ARROW_FIELDS, fill_value=np.nan, n_jobs=n_jobs)
-    stats = _per_band_stats(lcs)
+    many = {"arrow_fields": ARROW_FIELDS, "fill_value": np.nan, "n_jobs": n_jobs}
+    band_features = _band_extractor().many(nf["lightcurve"], **many)  # an arrow column: no copy
+    stats = _per_band_stats(nf)
     bazin_extractor = _bazin_extractor()
-    bazin = bazin_extractor.many(
-        _select_bands(lcs, list(BAZIN_BANDS)), arrow_fields=ARROW_FIELDS, fill_value=np.nan, n_jobs=n_jobs
-    )
+    bazin = bazin_extractor.many(nf["lightcurve"], **many)
     with np.errstate(invalid="ignore"):
         features = np.concatenate(
             [band_features, _colors(stats), bazin, _bazin_derived(bazin, bazin_extractor.names)], axis=1
@@ -199,58 +166,69 @@ def extract_features(lcs, n_jobs=1):
     return features, meta
 
 
-@dataclass(frozen=True)
-class FeatureTask:
-    """Features of one simulation chunk (see crazy_u.tasks for the task interface)."""
-
-    sim_path: str
-    output_path: Path
-    seed: int
-
-    @property
-    def label(self):
-        opsim, seed, model, chunk = Path(self.sim_path).parts[-4:]
-        return f"features {opsim} / {seed} / {model} / {chunk.removesuffix('.parquet')}"
-
-    def run(self, overwrite=False):
-        import nested_pandas as npd
-        import pandas as pd
-
-        path = Path(self.output_path)
-        if path.exists() and not overwrite:
-            return path
-        sim = npd.read_parquet(self.sim_path, columns=[*ID_COLUMNS, "lightcurve"])
-        lcs = sim["lightcurve"].array.list_array
-        lcs = lcs.combine_chunks() if isinstance(lcs, pa.ChunkedArray) else lcs
-        # Skip objects without light curves (never observed): null, or empty, lists.
-        observed = pc.and_(lcs.is_valid(), pc.greater(pc.list_value_length(lcs), 0))
-        observed = observed.fill_null(False)
-        keep = observed.to_numpy(zero_copy_only=False)
-        lcs = lcs.filter(observed)
-        frame = pd.DataFrame({"seed": np.full(int(keep.sum()), self.seed, np.int64)})
-        frame = frame.assign(**{name: np.asarray(sim[name])[keep] for name in ID_COLUMNS})
-        if len(lcs):
-            features, meta = extract_features(lcs)
-        else:
-            features = np.empty((0, len(feature_names())), np.float32)
-            meta = {f"meta_n_{kind}_{band}": np.empty(0, np.int32) for kind in ("obs", "det") for band in BANDS}
-        frame = pd.concat([frame, pd.DataFrame(meta), pd.DataFrame(features, columns=feature_names())], axis=1)
-        write_parquet_atomic(frame, path)
-        logger.info(f"Wrote features of {len(frame)} of {len(sim)} objects (the observed ones) to {path}")
-        return path
+def output_schema():
+    """Arrow schema of the feature files (with no metadata)."""
+    fields = [
+        ("seed", pa.int64()),
+        ("object_id", pa.int64()),
+        ("model", pa.string()),
+        ("opsim", pa.string()),
+        ("is_uv_anomaly", pa.bool_()),
+        *((f"meta_n_{kind}_{band}", pa.int32()) for kind in ("obs", "det") for band in BANDS),
+        *((name, pa.float32()) for name in feature_names()),
+    ]
+    return pa.schema(fields)
 
 
-def make_feature_tasks(sim_dir, features_dir, seed, models=None):
-    """One FeatureTask per simulation chunk of one run, optionally only for some models.
+def chunk_features(sim_path, seed, n_jobs=-1):
+    """Features of one simulation chunk as an arrow table with output_schema().
 
-    sim_dir and features_dir are the run directories <root>/<opsim>/seed<N> of the light
-    curves and the features (see crazy_u.tasks.run_dir); seed goes into the seed column.
+    Observations with null or NaN values are dropped, and objects without any left (never
+    observed, or only invalid points) are skipped.
     """
-    sim_dir, features_dir = Path(sim_dir), Path(features_dir)
-    tasks = []
-    for sim_path in sorted(sim_dir.glob("*/chunk-*.parquet")):
-        relative = sim_path.relative_to(sim_dir)
-        if models is not None and relative.parts[0] not in models:
-            continue
-        tasks.append(FeatureTask(sim_path=str(sim_path), output_path=features_dir / relative, seed=seed))
-    return tasks
+    import nested_pandas as npd
+    import pandas as pd
+
+    sim = npd.read_parquet(sim_path, columns=[*ID_COLUMNS, "lightcurve"])
+    # nested-pandas makes light curves emptied by dropna null, so the second dropna skips them.
+    sim = sim.dropna(subset=[f"lightcurve.{name}" for name in ("mjd", "filter", "flux", "fluxerr")])
+    sim = sim.dropna(subset="lightcurve")
+    frame = pd.DataFrame({"seed": np.full(len(sim), seed, np.int64)})
+    frame = frame.assign(**{name: sim[name].to_numpy() for name in ID_COLUMNS})
+    if len(sim):
+        features, meta = extract_features(sim, n_jobs=n_jobs)
+        frame = pd.concat([frame, pd.DataFrame(meta), pd.DataFrame(features, columns=feature_names())], axis=1)
+        return pa.Table.from_pandas(frame, schema=output_schema(), preserve_index=False)
+    return output_schema().empty_table()
+
+
+def write_run_features(sim_dir, path, seed, manifest, n_jobs=-1):
+    """Features of all simulation chunks of one run into one parquet file, a row group per model.
+
+    sim_dir is the run's light-curve directory <root>/<opsim>/seed<N> (crazy_u.tasks.run_dir).
+    The file is written to a temporary name and renamed when complete.
+    """
+    sim_dir, path = Path(sim_dir), Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    schema = output_schema().with_metadata({MANIFEST_KEY: json.dumps(manifest, sort_keys=True)})
+    n_objects = n_rows = 0
+    with pq.ParquetWriter(tmp, schema) as writer:
+        for model_dir in sorted(p for p in sim_dir.iterdir() if p.is_dir()):
+            tables = []
+            for sim_path in sorted(model_dir.glob("chunk-*.parquet")):
+                n_objects += pq.ParquetFile(sim_path).metadata.num_rows
+                tables.append(chunk_features(sim_path, seed, n_jobs=n_jobs))
+            table = pa.concat_tables(tables) if tables else schema.empty_table()
+            writer.write_table(table.replace_schema_metadata(schema.metadata), row_group_size=max(len(table), 1))
+            n_rows += len(table)
+            logger.info(f"{path}: {model_dir.name}, {len(table)} objects")
+    tmp.rename(path)
+    logger.info(f"Wrote features of {n_rows} of {n_objects} simulated objects (the observed ones) to {path}")
+    return path
+
+
+def read_manifest(path):
+    """The manifest stored in a feature file's metadata, or None."""
+    metadata = pq.read_schema(path).metadata or {}
+    return json.loads(metadata[MANIFEST_KEY]) if MANIFEST_KEY in metadata else None
