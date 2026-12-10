@@ -65,7 +65,7 @@ def test_run(opsim_dir, tmp_path, backend, n_jobs):
 
 
 def test_resume_and_reproducible(opsim_dir, tmp_path):
-    kwargs = dict(opsim_dir=opsim_dir, chunk_size=10, base_seed=7)
+    kwargs = {"opsim_dir": opsim_dir, "chunk_size": 10, "base_seed": 7}
     tasks = make_tasks({"constant": 20}, ["fake_a"], output_dir=tmp_path / "a", **kwargs)
     done, _ = run_tasks(tasks, backend="sequential")
     mtimes = [path.stat().st_mtime_ns for _, path in done]
@@ -106,18 +106,28 @@ def test_resolve_counts():
 
 
 def test_manifest_blocks_stale_resume(tmp_path):
-    from crazy_u.cli import check_manifest
+    from crazy_u.manifest import check_manifest
 
+    keys = ("code_hash", "seed", "chunk_size")
     base = {"code_hash": "a", "seed": 1, "chunk_size": 10, "counts": {"constant": 20}}
-    check_manifest(tmp_path, base)
+    check_manifest(tmp_path, base, keys)
     # Same settings, plus a new model: allowed, and the manifest keeps both models.
-    check_manifest(tmp_path, {**base, "counts": {"constant": 20, "lfbot": 5}})
+    check_manifest(tmp_path, {**base, "counts": {"constant": 20, "lfbot": 5}}, keys)
     # Changed code or a changed count for an existing model: refused unless forced.
     with pytest.raises(SystemExit, match="code_hash"):
-        check_manifest(tmp_path, {**base, "code_hash": "b"})
+        check_manifest(tmp_path, {**base, "code_hash": "b"}, keys)
     with pytest.raises(SystemExit, match="constant"):
-        check_manifest(tmp_path, {**base, "counts": {"constant": 30}})
-    check_manifest(tmp_path, {**base, "code_hash": "b"}, force=True)
+        check_manifest(tmp_path, {**base, "counts": {"constant": 30}}, keys)
+    check_manifest(tmp_path, {**base, "code_hash": "b"}, keys, force=True)
+
+
+def test_sim_code_hash_ignores_other_stages():
+    """Adding or editing feature or detection code must not invalidate simulation outputs."""
+    from crazy_u.manifest import code_hash
+    from crazy_u.tasks import SIM_MODULES
+
+    assert not {"cli", "runner", "manifest", "features", "detect"} & set(SIM_MODULES)
+    assert code_hash(SIM_MODULES) == code_hash(reversed(SIM_MODULES))
 
 
 def test_per_model_chunk_size(tmp_path):

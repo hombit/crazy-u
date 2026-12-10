@@ -1,17 +1,17 @@
-"""Running tasks locally (joblib/loky) or distributed (joblib's dask backend, with a local
-or dask-jobqueue cluster).
+"""Running tasks locally (joblib/loky) or distributed (dask, with a local or dask-jobqueue
+cluster).
 
-Parallelism is across tasks; each task runs simulate_lightcurves serially. LightCurveLynx
-models are not thread-safe, so every dask worker must have exactly one thread: for
-dask-jobqueue that means ``cores == processes``.
+A task is any picklable object with ``label``, ``output_path`` and ``run(overwrite)`` (see
+crazy_u.tasks): simulation chunks and feature-extraction chunks run the same way.
+Parallelism is across tasks; each task runs serially. LightCurveLynx models are not
+thread-safe, so every dask worker must have exactly one thread: for dask-jobqueue that
+means ``cores == processes``.
 """
 
-from contextlib import contextmanager
 import logging
 import threading
 import traceback
-
-from crazy_u.tasks import run_task
+from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 def _safe_run_task(task, overwrite):
     """Run one task, returning (task, path, None) or (task, None, traceback) instead of raising."""
     try:
-        return task, run_task(task, overwrite=overwrite), None
-    except Exception:
+        return task, task.run(overwrite=overwrite), None
+    except Exception:  # noqa: BLE001 - a failed task is reported, not fatal
         return task, None, traceback.format_exc()
 
 
@@ -29,7 +29,7 @@ def _monitor(client, stop, interval):
     while not stop.wait(interval):
         try:
             workers = client.scheduler_info(n_workers=-1)["workers"].values()
-        except Exception as err:  # the scheduler may be shutting down
+        except Exception as err:  # noqa: BLE001 - the scheduler may be shutting down
             logger.warning(f"monitor: {err!r}")
             continue
         if not workers:
@@ -60,9 +60,7 @@ def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None, mo
     scale : dict, optional
         Passed to cluster.scale(), e.g. {"jobs": 10}.
     adapt : dict, optional
-        Passed to cluster.adapt(), e.g. {"minimum_jobs": 0, "maximum_jobs": 50}. With joblib,
-        prefer a fixed scale: joblib keeps only a few tasks queued, so adapt does not grow the
-        cluster much.
+        Passed to cluster.adapt(), e.g. {"minimum_jobs": 0, "maximum_jobs": 50}.
     monitor_interval : float
         Seconds between log lines with the number of workers and nodes and worker memory;
         0 disables them.
@@ -101,8 +99,7 @@ def dask_client(cluster="local", cluster_kwargs=None, scale=None, adapt=None, mo
 
     with cluster_obj, Client(cluster_obj) as client:
         logger.info("Dask dashboard: %s", client.dashboard_link)
-        # joblib's dask backend fails if there is no worker within seconds; Slurm worker jobs may
-        # wait in the queue much longer, so wait for the first one here.
+        # Slurm worker jobs may wait in the queue for a long time: wait for the first one here.
         logger.info(f"Waiting up to {wait_for_workers_timeout} s for the first worker")
         client.wait_for_workers(1, timeout=wait_for_workers_timeout)
         stop = threading.Event()
@@ -149,7 +146,7 @@ def run_tasks(tasks, *, backend="loky", n_jobs=1, overwrite=False, dask=None):
                 for future in as_completed(futures):
                     try:
                         yield future.result()
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - e.g. a task whose workers kept dying
                         yield task_of[future.key], None, traceback.format_exc()
                     future.release()
 
@@ -174,10 +171,10 @@ def _collect(results_iter, total):
             task, _, error = result
             failed += error is not None
             status = "FAILED" if error else "ok"
-            logger.info(f"[{i}/{total}] {task.model} / {task.opsim} / chunk {task.chunk}: {status}")
+            logger.info(f"[{i}/{total}] {task.label}: {status}")
             if error:
-                logger.error(f"{task.model} / {task.opsim} / chunk {task.chunk}:\n{error}")
-            bar.set_postfix_str(f"{task.model} / {task.opsim}" + (f", {failed} failed" if failed else ""))
+                logger.error(f"{task.label}:\n{error}")
+            bar.set_postfix_str(task.label + (f", {failed} failed" if failed else ""))
             bar.update()
             results.append(result)
     return results
@@ -187,5 +184,5 @@ def _summarize(results):
     done = [(task, path) for task, path, error in results if error is None]
     failed = [(task, error) for task, _, error in results if error is not None]
     for task, error in failed:
-        logger.error(f"{task.model} / {task.opsim} / chunk {task.chunk} failed:\n{error}")
+        logger.error(f"{task.label} failed:\n{error}")
     return done, failed

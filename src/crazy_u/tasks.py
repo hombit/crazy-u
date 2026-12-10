@@ -9,13 +9,20 @@ populations), ``opsim``, ``chunk`` and ``object_id`` (unique within model and Op
 columns, so all outputs can be concatenated or read as one dataset.
 Seeds come from a SeedSequence keyed by (base_seed, model, opsim, chunk): results do not
 depend on how tasks are scheduled, and re-running a single task reproduces it exactly.
+
+Tasks of every stage (this module's simulation tasks, crazy_u.features' feature tasks) share
+one interface, which crazy_u.runner relies on: a picklable object with ``label`` (for logs),
+``output_path`` and ``run(overwrite=False) -> output_path``, which skips finished outputs.
 """
 
-from dataclasses import dataclass, field
+# Modules whose code determines the simulation outputs: their hash goes into the manifest.
+SIM_MODULES = ("effects", "lfbot", "models", "opsims", "rates", "tasks")
+
 import hashlib
 import logging
 import math
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -51,8 +58,15 @@ class Task:
     simulate_kwargs: dict = field(default_factory=dict, hash=False)
 
     @property
+    def label(self):
+        return f"{self.model} / {self.opsim} / chunk {self.chunk}"
+
+    @property
     def output_path(self):
         return Path(self.output_dir) / self.model / self.opsim / f"chunk-{self.chunk:05d}.parquet"
+
+    def run(self, overwrite=False):
+        return run_task(self, overwrite=overwrite)
 
     @property
     def seed(self):
@@ -130,11 +144,19 @@ def run_task(task, overwrite=False):
     results["opsim"] = task.opsim
     results["chunk"] = np.int32(task.chunk)
 
-    # Write to a temporary file first, so a killed worker never leaves a truncated
-    # file that a resumed run would mistake for a finished one.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    results.to_parquet(tmp)
-    tmp.rename(path)
+    write_parquet_atomic(results.reset_index(drop=True), path)  # no __index_level_0__ column
     logger.info(f"Wrote {len(results)} objects to {path}")
     return path
+
+
+def write_parquet_atomic(frame, path):
+    """Write a (nested) data frame to parquet via a temporary file and a rename.
+
+    A killed worker then never leaves a truncated file that a resumed run would mistake for
+    a finished one.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    frame.to_parquet(tmp)
+    tmp.rename(path)
