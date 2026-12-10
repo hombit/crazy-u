@@ -120,6 +120,13 @@ def check_manifest(output_dir, manifest, force=False):
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
+def chunk_sizes(config):
+    """Objects per task: run.chunk_size as the default, overridden by models.<name>.chunk_size."""
+    default = config.get("run", {}).get("chunk_size", 10_000)
+    sizes = {name: int(spec["chunk_size"]) for name, spec in config["models"].items() if "chunk_size" in spec}
+    return {"default": default, **sizes}
+
+
 def _tasks(config):
     run = config.get("run", {})
     counts = resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION))
@@ -128,7 +135,7 @@ def _tasks(config):
         config["opsims"],
         opsim_dir=config["opsim_dir"],
         output_dir=config["output_dir"],
-        chunk_size=run.get("chunk_size", 10_000),
+        chunk_size=chunk_sizes(config),
         base_seed=run.get("seed", 0),
     )
     return counts, tasks
@@ -174,7 +181,7 @@ def cmd_run(config, args):
     manifest = {
         "code_hash": code_hash(),
         "seed": run.get("seed", 0),
-        "chunk_size": run.get("chunk_size", 10_000),
+        "chunk_size": chunk_sizes(config),
         "counts": counts,
         **environment(),
     }

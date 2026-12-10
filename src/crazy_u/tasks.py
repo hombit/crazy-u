@@ -68,6 +68,10 @@ def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0
     ----------
     models : dict[str, int]
         Model name -> total number of objects to simulate per OpSim.
+    chunk_size : int or dict[str, int]
+        Objects per task, for all models or per model (models missing from the dict use
+        its "default" entry). Cheap models want larger chunks, so that the fixed cost of a
+        task (imports, loading the OpSim) stays small.
     opsims : list of str
         OpSim names, see crazy_u.opsims.OPSIM_URLS.
     simulate_kwargs : dict[str, dict], optional
@@ -79,14 +83,15 @@ def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0
     for opsim in opsims:
         for model, total in models.items():
             kwargs = {**get_model(model).simulate_kwargs, **simulate_kwargs.get(model, {})}
-            for chunk in range(math.ceil(total / chunk_size)):
+            size = chunk_size.get(model, chunk_size["default"]) if isinstance(chunk_size, dict) else chunk_size
+            for chunk in range(math.ceil(total / size)):
                 tasks.append(
                     Task(
                         model=model,
                         opsim=opsim,
                         chunk=chunk,
-                        num_samples=min(chunk_size, total - chunk * chunk_size),
-                        chunk_size=chunk_size,
+                        num_samples=min(size, total - chunk * size),
+                        chunk_size=size,
                         base_seed=base_seed,
                         opsim_dir=str(opsim_dir),
                         output_dir=str(output_dir),

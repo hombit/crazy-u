@@ -118,3 +118,14 @@ def test_manifest_blocks_stale_resume(tmp_path):
     with pytest.raises(SystemExit, match="constant"):
         check_manifest(tmp_path, {**base, "counts": {"constant": 30}})
     check_manifest(tmp_path, {**base, "code_hash": "b"}, force=True)
+
+
+def test_per_model_chunk_size(tmp_path):
+    from crazy_u.cli import chunk_sizes
+
+    config = {"run": {"chunk_size": 10}, "models": {"constant": {"num_samples": 25, "chunk_size": 4}, "lfbot": {}}}
+    sizes = chunk_sizes(config)
+    assert sizes == {"default": 10, "constant": 4}
+    tasks = make_tasks({"constant": 25, "lfbot": 25}, ["x"], opsim_dir=tmp_path, output_dir=tmp_path, chunk_size=sizes)
+    by_model = {m: [t.num_samples for t in tasks if t.model == m] for m in ("constant", "lfbot")}
+    assert by_model == {"constant": [4, 4, 4, 4, 4, 4, 1], "lfbot": [10, 10, 5]}
