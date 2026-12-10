@@ -3,10 +3,12 @@
     crazy-u-sim prefetch configs/local.toml   # download the OpSims (once, on a node with network)
     crazy-u-sim run configs/local.toml        # simulate; re-running skips finished chunks
     crazy-u-sim status configs/local.toml --watch 10   # progress of a run, from any terminal
+    crazy-u-sim features configs/local.toml   # light-curve features of the finished chunks
     crazy-u-sim list-models
 """
 
 import argparse
+import json
 import logging
 import sys
 import tomllib
@@ -16,7 +18,7 @@ from crazy_u.models import MODELS, get_model
 from crazy_u.opsims import DEFAULT_OPSIMS, prefetch
 from crazy_u.rates import TWIN_FRACTION
 from crazy_u.runner import run_tasks
-from crazy_u.tasks import SIM_MODULES, make_tasks
+from crazy_u.tasks import SIM_MODULES, make_tasks, run_dir
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +89,8 @@ def status_report(config):
     """Text report of finished chunks (parquet files on disk) per OpSim and per model."""
     _, tasks = _tasks(config)
     done = {task: task.output_path.exists() for task in tasks}
-    lines = [f"{config['output_dir']}: {_bar(sum(done.values()), len(tasks))}", "", "by OpSim:"]
+    seed = config.get("run", {}).get("seed", 0)
+    lines = [f"{config['output_dir']} (seed {seed}): {_bar(sum(done.values()), len(tasks))}", "", "by OpSim:"]
     width = max(len(name) for name in config["opsims"] + list(config["models"]))
     for opsim in config["opsims"]:
         sub = [ok for task, ok in done.items() if task.opsim == opsim]
@@ -122,12 +125,13 @@ def cmd_run(config, args):
         "counts": counts,
         **environment((*SIM_PACKAGES, "numpy", "scipy", "astropy")),
     }
-    check_manifest(
-        config["output_dir"],
-        manifest,
-        keys=("code_hash", "seed", "chunk_size", *SIM_PACKAGES),
-        force=args.overwrite or args.force_resume,
-    )
+    for opsim in config["opsims"]:
+        check_manifest(
+            run_dir(config["output_dir"], opsim, manifest["seed"]),
+            manifest,
+            keys=("code_hash", "seed", "chunk_size", *SIM_PACKAGES),
+            force=args.overwrite or args.force_resume,
+        )
     for name, n in counts.items():
         logger.info(f"{name}: {n} objects per OpSim")
     tasks = make_tasks(
@@ -153,6 +157,53 @@ def cmd_run(config, args):
     return 1 if failed else 0
 
 
+def features_dir(config):
+    """Feature output directory: features.output_dir, or "features" next to the light curves'.
+
+    Light curves live in <output>/lightcurves, so features go to <output>/features, with the
+    same <opsim>/seed<N>/<model>/chunk-NNNNN.parquet layout.
+    """
+    from pathlib import Path
+
+    default = Path(config["output_dir"]).parent / "features"
+    return Path(config.get("features", {}).get("output_dir", default))
+
+
+def cmd_features(config, args):
+    from crazy_u.features import FEATURE_MODULES, feature_names, make_feature_tasks
+
+    run = config.get("run", {})
+    seed = run.get("seed", 0)
+    base = {
+        "code_hash": code_hash(FEATURE_MODULES),
+        "features": feature_names(),
+        **environment(("light-curve", "nested-pandas", "pyarrow", "numpy")),
+    }
+    tasks = []
+    for opsim in config["opsims"]:
+        sim_dir = run_dir(config["output_dir"], opsim, seed)
+        out = run_dir(features_dir(config), opsim, seed)
+        sim_manifest = sim_dir / "manifest.json"
+        manifest = {
+            **base,
+            "simulation_dir": str(sim_dir),
+            "simulation_manifest": json.loads(sim_manifest.read_text()) if sim_manifest.exists() else None,
+        }
+        check_manifest(out, manifest, keys=("code_hash", "features", "light-curve"),
+                       force=args.overwrite or args.force_resume)
+        tasks += make_feature_tasks(sim_dir, out, seed=seed, models=args.models)
+    logger.info(f"{len(tasks)} feature tasks: {config['output_dir']} -> {features_dir(config)}, seed {seed}")
+    done, failed = run_tasks(
+        tasks,
+        backend=run.get("backend", "loky"),
+        n_jobs=run.get("n_jobs", 1),
+        overwrite=args.overwrite,
+        dask=config.get("dask"),
+    )
+    print(f"{len(done)} tasks done, {len(failed)} failed")
+    return 1 if failed else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="crazy-u-sim")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -164,6 +215,12 @@ def main(argv=None):
     p.add_argument("--overwrite", action="store_true", help="re-simulate finished chunks")
     p.add_argument("--force-resume", action="store_true",
                    help="keep finished chunks even if the code or settings changed since they were made")
+    p = sub.add_parser("features", help="extract light-curve features of the finished simulation chunks")
+    p.add_argument("config")
+    p.add_argument("--models", nargs="+", help="only these models (default: all simulated)")
+    p.add_argument("--overwrite", action="store_true", help="recompute existing feature files")
+    p.add_argument("--force-resume", action="store_true",
+                   help="keep existing feature files even if the code or settings changed")
     p = sub.add_parser("status", help="show how many chunks of a run are finished")
     p.add_argument("config")
     p.add_argument("--watch", type=float, default=0, metavar="SECONDS", help="refresh every SECONDS")
@@ -187,6 +244,8 @@ def main(argv=None):
             return cmd_status(config, args)
         except KeyboardInterrupt:
             return 0
+    if args.command == "features":
+        return cmd_features(config, args)
     return cmd_run(config, args)
 
 

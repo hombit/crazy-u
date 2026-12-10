@@ -2,7 +2,11 @@
 
 One task = one chunk of one model on one OpSim, written to its own parquet file:
 
-    <output_dir>/<model>/<opsim>/chunk-<NNNNN>.parquet
+    <output_dir>/<opsim>/seed<N>/<model>/chunk-<NNNNN>.parquet
+
+OpSim is the top level because every analysis compares OpSims; runs with different seeds
+are complementary samples of the same populations, and each <opsim>/seed<N> directory
+(``run_dir``) is one run with its own manifest.
 
 Every file carries explicit ``model``, ``is_uv_anomaly`` (True for the UV-modified "*"
 populations), ``opsim``, ``chunk`` and ``object_id`` (unique within model and OpSim)
@@ -38,6 +42,11 @@ def _name_key(name):
     return int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "little")
 
 
+def run_dir(output_dir, opsim, seed):
+    """Directory of one run (one OpSim, one seed): <output_dir>/<opsim>/seed<N>."""
+    return Path(output_dir) / opsim / f"seed{seed}"
+
+
 @dataclass(frozen=True)
 class Task:
     """One chunk of one model on one OpSim: everything a worker needs, and nothing it must share.
@@ -63,7 +72,7 @@ class Task:
 
     @property
     def output_path(self):
-        return Path(self.output_dir) / self.model / self.opsim / f"chunk-{self.chunk:05d}.parquet"
+        return run_dir(self.output_dir, self.opsim, self.base_seed) / self.model / f"chunk-{self.chunk:05d}.parquet"
 
     def run(self, overwrite=False):
         return run_task(self, overwrite=overwrite)

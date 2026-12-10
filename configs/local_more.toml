@@ -1,6 +1,6 @@
 # Larger local run (10x local.toml counts, new seed): loky processes on this machine.
 opsim_dir = "data/opsim"
-output_dir = "output/local_s43"
+output_dir = "output/lightcurves"
 # opsims = [...]  # default: all four v5.3.7 runs, see crazy_u/opsims.py
 
 [run]

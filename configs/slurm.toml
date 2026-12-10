@@ -2,7 +2,7 @@
 # Run `crazy-u-sim prefetch configs/slurm.toml` first, from a node with network access;
 # opsim_dir and output_dir must be on a filesystem shared by all nodes.
 opsim_dir = "/path/to/shared/opsim"
-output_dir = "/path/to/shared/output/crazy-u"
+output_dir = "/path/to/shared/output/lightcurves"  # runs go to <opsim>/seed<N>: a new seed per run
 
 [run]
 backend = "dask"

@@ -20,12 +20,18 @@ uv run pytest
 ```
 
 Work is split into tasks of one (model, OpSim, chunk) each. Each task writes its own
-`<output_dir>/<model>/<opsim>/chunk-NNNNN.parquet` with `model`, `opsim`, `chunk` and
+`<output_dir>/<opsim>/seed<N>/<model>/chunk-NNNNN.parquet` with `model`, `opsim`, `chunk` and
 unique `object_id` columns. Seeds depend only on (seed, model, OpSim, chunk), so results
 do not depend on scheduling. Re-running skips finished chunks, so a killed job is resumed
 by running the same command again. Failed tasks are logged, and the command exits non-zero.
 
-Each output directory has a `manifest.json` with a hash of the `crazy_u` sources, the seed,
+Outputs of different stages never share a directory: light curves go to
+`output/lightcurves/`, features (`crazy-u-sim features`, same layout plus a `seed` column) to
+`output/features/`, logs to `output/logs/`. OpSim is the top level because all analysis
+compares OpSims; runs with different seeds are complementary samples of the same
+populations, so `output/features/<opsim>/` holds everything one OpSim's experiments need.
+
+Each `<opsim>/seed<N>` run directory has a `manifest.json` with a hash of the `crazy_u` sources, the seed,
 the chunk size and the per-model counts. A run refuses to resume into a directory made by
 other code or settings, so outputs of old and new models never mix silently: use a new
 `output_dir`, `--overwrite`, or `--force-resume`. Adding models to a config is allowed.

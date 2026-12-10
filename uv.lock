@@ -647,6 +647,7 @@ source = { editable = "." }
 dependencies = [
     { name = "astropy" },
     { name = "joblib" },
+    { name = "light-curve" },
     { name = "lightcurvelynx" },
     { name = "nested-pandas" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -675,6 +676,7 @@ requires-dist = [
     { name = "dask", extras = ["distributed"], marker = "extra == 'dask'" },
     { name = "dask-jobqueue", marker = "extra == 'dask'" },
     { name = "joblib" },
+    { name = "light-curve", specifier = ">=0.14" },
     { name = "lightcurvelynx", git = "https://github.com/lincc-frameworks/lightcurvelynx?branch=infant-ia" },
     { name = "nested-pandas" },
     { name = "numpy" },
@@ -1293,6 +1295,25 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d9/23/d2c8308466a6831043ac3518e480c2e1a06b21a13e0a8f6542ab29cf592a/lazy_importer-0.1.0.tar.gz", hash = "sha256:b2e296716ce015c0cd80e57b940e52727c5b934b34b8656d5ce06bdd0ee5fbdd", size = 84008, upload-time = "2026-10-20T00:36:58.369Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0a/28/7ded071d0975dcc6d5d106ffbf7b3ca420f7caa3b8a235fa604b6e37032a/lazy_importer-0.1.0-py3-none-any.whl", hash = "sha256:bd93fab7bef18e842eea02b839410954d37889140dc64ca4d9680aec6880c739", size = 12580, upload-time = "2026-10-20T00:36:57.176Z" },
+]
+
+[[package]]
+name = "light-curve"
+version = "0.14.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e2/22/e85beaab093f81aae31e85465ba4a1bc63d33d93159304fb9661ec6fc5d3/light_curve-0.14.0.tar.gz", hash = "sha256:cb2103b4a873ae798a8ed9408bd7e9ce45340c36598c3b169545d5ca701aff26", size = 509229, upload-time = "2026-11-06T18:58:49.65Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3d/30/54100239d987a1f7e8bc6c65524a5c7a412f4c04b2c0850897aa98126dc3/light_curve-0.14.0-cp310-abi3-macosx_15_0_arm64.whl", hash = "sha256:5c27671fde376da5935ca7d80ba33ea2fe0fac1d62b5f7571763b9cecc8a56d6", size = 7150100, upload-time = "2026-11-06T18:58:33.771Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/26/acccb7646ac90ac9e55901b6992ddcf641cd6b517301c3bdb0983468377d/light_curve-0.14.0-cp310-abi3-macosx_15_0_x86_64.whl", hash = "sha256:5136bcbac0986f1d8b4ac1c8c8dd225a0a9298a3c9cd32ff08eb324851a48b7d", size = 8475174, upload-time = "2026-11-06T18:58:35.808Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/10/15931ed2ceb92936a67aa6533388f830136c91a5361b515da854cab1acc9/light_curve-0.14.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:7d1d0fdf8ec4c02452ae5c0180f07441465862a61d9cdf0b378a1539020e6c25", size = 6882497, upload-time = "2026-11-06T18:58:37.82Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/71/cda59def69e9cc95bc2673f4169fca5fb033df5b3b813e906c39691c78a4/light_curve-0.14.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:bb2e265de16f970e65d205d02318799de381e35314650fa0468ae0c0fc018227", size = 46636958, upload-time = "2026-11-06T18:58:40.186Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/ac/a2e61011cbc25dbc47759a19643f5e0677e0ffedb03644bf9d473c8a01ec/light_curve-0.14.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:6d3a2282d25319ea30f49c4e8531a554e18685ea2880a82d7f5429dfe3a4419d", size = 8782516, upload-time = "2026-11-06T18:58:43.269Z" },
+    { url = "https://files.pythonhosted.org/packages/50/71/ffad3b662f1ad3a07ef5f231fdbdfc617ac12127cc7930bc1f2eb2db8229/light_curve-0.14.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:23b36cd286c0d3134fb3fb920c2b7e2f40ddbe9aef11a8eca0fcbdade65c1cc8", size = 32788985, upload-time = "2026-11-06T18:58:45.82Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/a0/f1fc41c82a2bd2eb91a73090455e76ee211426b543222526524d0c18fd43/light_curve-0.14.0-cp310-abi3-win_amd64.whl", hash = "sha256:33c20281f580bcf2b9f6945c19293e42167042e86a5cd6a22fb4bd66db9e638a", size = 7316222, upload-time = "2026-11-06T18:58:48.09Z" },
 ]
 
 [[package]]

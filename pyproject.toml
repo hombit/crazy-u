@@ -15,6 +15,7 @@ dependencies = [
     "astropy",
     "sncosmo",
     "redback>=1.22.0",
+    "light-curve>=0.14",
 ]
 
 [project.optional-dependencies]
