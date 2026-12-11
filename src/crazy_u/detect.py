@@ -1,14 +1,16 @@
 """Anomaly-detection experiments on the light-curve features, per OpSim.
 
-IsolationForest: for each OpSim (features of all seeds pooled: seeds are complementary
-samples of the same populations), forests are trained on the "normal" classes only
-(``is_uv_anomaly`` False), once per forest random seed, and pickled. Each forest then ranks
+IsolationForest: for each OpSim independently (features of all seeds pooled: seeds are
+complementary samples of the same populations), forests are trained on the "normal" classes
+only (``is_uv_anomaly`` False), one per n_subsamples value on a log2 grid (N_SUBSAMPLES),
+with a fixed random seed, and pickled. Each forest then ranks
 all normal objects plus one anomaly class from most to least anomalous, for each anomaly
 class. The metrics are the 1-based ranks of the top-1 anomaly, of the 5th, and of the
 anomaly at 5% of the class (ceil(0.05 n), at least the 1st), reported as log10(rank).
 
-Results: <output_dir>/<opsim>.parquet, one row per (forest seed, anomaly class), with the
-settings in the file metadata; forests: <output_dir>/forests/<opsim>/seed<NNN>.pkl (a dict
+Results, one directory per OpSim: <output_dir>/<opsim>/ranks.parquet, one row per (forest
+n_subsamples, anomaly class), with the settings in the file metadata, and the forests
+<output_dir>/<opsim>/forests/nsub<N>.pkl (a dict
 with the forest, the features and the NaN fill values).
 
 Features: crazy_u.features.feature_names() without absolute-time features (Bazin reference
@@ -73,7 +75,8 @@ def train_forest(x_normal, fill, *, n_trees, n_subsamples, random_seed, n_jobs=-
 
     forest = IsolationForest(n_trees=n_trees, n_subsamples=n_subsamples, random_seed=random_seed, n_jobs=n_jobs)
     forest.fit(_fill_nan(x_normal, fill))
-    return {"forest": forest, "features": detection_features(), "fill": fill, "random_seed": random_seed}
+    return {"forest": forest, "features": detection_features(), "fill": fill, "random_seed": random_seed,
+            "n_subsamples": n_subsamples, "n_trees": n_trees}
 
 
 def score(model, x):
@@ -117,19 +120,22 @@ def _load_or_train(path, x_normal, fill, **kwargs):
     return model
 
 
-def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_forests=1, n_trees=5000,
-                         n_subsamples=4098, n_jobs=-1, overwrite=False):
-    """IsolationForest experiments: forests trained on normal objects, with random seeds
-    0..n_forests-1, evaluated on each anomaly class; one result file per OpSim."""
+N_SUBSAMPLES = (64, 256, 1024, 4096, 1 << 14, 1 << 16)
+
+
+def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=N_SUBSAMPLES, n_trees=5000,
+                         random_seed=0, n_jobs=-1, overwrite=False):
+    """IsolationForest experiments: one forest per n_subsamples value, trained on normal
+    objects, evaluated on each anomaly class; one result file per OpSim."""
     from crazy_u.manifest import code_hash, environment
 
     features_dir, output_dir = Path(features_dir), Path(output_dir)
     opsims = opsims or sorted(p.name for p in features_dir.iterdir() if p.is_dir())
     settings = {
         "method": "IsolationForest trained on normal classes",
-        "n_forests": n_forests,
+        "n_subsamples": list(n_subsamples),
         "n_trees": n_trees,
-        "n_subsamples": n_subsamples,
+        "random_seed": random_seed,
         "features": detection_features(),
         "nan": "median of the normal objects",
         "code_hash": code_hash(DETECT_MODULES),
@@ -137,7 +143,7 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_forests=1, 
     }
     paths = []
     for opsim in opsims:
-        path = output_dir / f"{opsim}.parquet"
+        path = output_dir / opsim / "ranks.parquet"
         paths.append(path)
         if path.exists() and not overwrite:
             logger.info(f"{path} exists, skipping")
@@ -150,22 +156,22 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_forests=1, 
         classes = anomaly_classes(frame)
         x_anomalies = {c: frame.loc[frame["model"] == c, features].to_numpy(dtype=np.float32) for c in classes}
         rows = []
-        for random_seed in range(n_forests):
+        for n_sub in n_subsamples:
             model = _load_or_train(
-                output_dir / "forests" / opsim / f"seed{random_seed:03d}.pkl", x_normal, fill,
-                n_trees=n_trees, n_subsamples=n_subsamples, random_seed=random_seed, n_jobs=n_jobs,
+                output_dir / opsim / "forests" / f"nsub{n_sub}.pkl", x_normal, fill,
+                n_trees=n_trees, n_subsamples=n_sub, random_seed=random_seed, n_jobs=n_jobs,
             )
             normal_scores = np.sort(score(model, x_normal))
             for anomaly_class in classes:
                 ranks = anomaly_ranks(normal_scores, score(model, x_anomalies[anomaly_class]))
                 rows.append({
-                    "forest_seed": random_seed,
+                    "n_subsamples": n_sub,
                     "anomaly_class": anomaly_class,
                     "n_normal": len(normal_scores),
                     "n_anomalies": len(ranks),
                     **rank_metrics(ranks),
                 })
-            logger.info(f"{opsim}: forest {random_seed + 1}/{n_forests} done")
+            logger.info(f"{opsim}: n_subsamples={n_sub} done")
         table = pa.Table.from_pandas(pd.DataFrame(rows), preserve_index=False)
         seeds = sorted(frame["seed"].unique().tolist())
         metadata = {SETTINGS_KEY: json.dumps({**settings, "opsim": opsim, "seeds": seeds}, sort_keys=True)}
@@ -180,8 +186,8 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_forests=1, 
 def read_results(output_dir):
     """All result files of a method's output directory as one frame with an ``opsim`` column."""
     frames = []
-    for path in sorted(Path(output_dir).glob("*.parquet")):
-        frames.append(pd.read_parquet(path).assign(opsim=path.stem))
+    for path in sorted(Path(output_dir).glob("*/ranks.parquet")):
+        frames.append(pd.read_parquet(path).assign(opsim=path.parent.name))
     return pd.concat(frames, ignore_index=True)
 
 

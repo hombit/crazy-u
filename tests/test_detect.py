@@ -12,7 +12,7 @@ from crazy_u.detect import (
     run_isolation_forest,
 )
 from crazy_u.features import feature_names
-from crazy_u.plots import plot_rank_metrics
+from crazy_u.plots import best_ranks, opsim_differences, plot_opsim_heatmap
 
 
 def _features(rng, model, n, shift, is_uv_anomaly, seed):
@@ -46,16 +46,25 @@ def test_isolation_forest_trained_on_normals(tmp_path):
         frame.to_parquet(path)
 
     out = tmp_path / "out"
-    (path,) = run_isolation_forest(tmp_path / "features", out, n_forests=3, n_trees=64, n_subsamples=256)
+    (path,) = run_isolation_forest(tmp_path / "features", out, n_subsamples=(64, 256, 1024), n_trees=64)
+    assert plot_opsim_heatmap(out, tmp_path / "heatmap.png", baseline="fake_opsim").exists()
     results = read_results(out)
     assert read_settings(path)["seeds"] == [1, 2]
     assert "bazin_fit_reference_time_r" not in detection_features()
-    assert len(results) == 3 * 2 and sorted(results["forest_seed"].unique()) == [0, 1, 2]
+    assert len(results) == 3 * 2 and sorted(results["n_subsamples"].unique()) == [64, 256, 1024]
     assert (results["n_normal"] == 4000).all() and (results["n_anomalies"] == 20).all()
     weird = results[results["anomaly_class"] == "weird"]
     assert (weird["log10_rank_top5"] == np.log10(5)).all()  # found first by every forest
     subtle = results[results["anomaly_class"] == "subtle"]
     assert (subtle["log10_rank_top5"] > 2).all()  # buried among the normals
-    with open(out / "forests" / "fake_opsim" / "seed002.pkl", "rb") as f:
-        assert pickle.load(f)["random_seed"] == 2
-    assert plot_rank_metrics(out, tmp_path / "fig.png").exists()
+    assert path == out / "fake_opsim" / "ranks.parquet"
+    with open(out / "fake_opsim" / "forests" / "nsub256.pkl", "rb") as f:
+        assert pickle.load(f)["n_subsamples"] == 256
+
+    other = results.assign(opsim="other", log10_rank_top1=results["log10_rank_top1"] + 1.0)
+    diff = opsim_differences(pd.concat([results.assign(opsim="baseline"), other]), "baseline")
+    np.testing.assert_allclose(diff["other"].xs("log10_rank_top1", level=1), -1.0)  # worse: negative
+    assert (diff["baseline"].dropna() == 0).all()
+    best = best_ranks(results.assign(opsim="baseline"))
+    weird_top1 = results.loc[results["anomaly_class"] == "weird", "log10_rank_top1"].min()
+    assert best.loc[("weird", "log10_rank_top1"), ("baseline", "value")] == weird_top1  # min over forests

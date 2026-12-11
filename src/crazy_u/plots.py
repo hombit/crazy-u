@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from crazy_u.detect import read_results
 
@@ -13,6 +14,9 @@ OPSIM_COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600")
 TEXT = "#1a1a1a"
 TEXT_SECONDARY = "#6b6b6b"
 GRID = "#e7e7e7"
+# Diverging blue <-> red with a neutral grey midpoint: blue = better than baseline.
+DIVERGING = ("#a12a2b", "#ec4647", "#efefef", "#257de0", "#0f4a96")
+METRIC_SHORT = {"log10_rank_top1": "top-1", "log10_rank_top5": "top-5", "log10_rank_top5pct": "top-5%"}
 METRICS = (
     ("log10_rank_top1", "top-1 anomaly"),
     ("log10_rank_top5", "5th anomaly"),
@@ -24,66 +28,78 @@ def _short_opsim(name):
     return name.removesuffix("_10yrs").removesuffix("_v5.3.7")
 
 
-def plot_rank_metrics(results_dir, path, title=None):
-    """One panel per metric: log10(rank) per anomaly class, per OpSim (a box over forest seeds,
-    or a marker for a single forest).
+def best_ranks(results):
+    """The best (smallest) log10 rank over forests (n_subsamples values), per OpSim, anomaly
+    class and metric, and the n_subsamples giving it: a frame indexed by (anomaly_class,
+    metric) with columns (opsim, "value"/"n_subsamples")."""
+    metrics = [metric for metric, _ in METRICS]
+    long = results.melt(id_vars=["opsim", "anomaly_class", "n_subsamples"], value_vars=metrics, var_name="metric")
+    long = long.dropna(subset=["value"])
+    best = long.loc[long.groupby(["anomaly_class", "metric", "opsim"])["value"].idxmin()]
+    wide = best.pivot(index=["anomaly_class", "metric"], columns="opsim", values=["value", "n_subsamples"])
+    order = pd.MultiIndex.from_product([sorted(results["anomaly_class"].unique()), metrics])
+    return wide.swaplevel(axis=1).reindex(order)
 
-    Lower is better (the anomaly is found earlier); the dotted line per class marks the
-    expected rank of the same anomaly in a random ranking.
-    """
+
+def opsim_differences(results, baseline):
+    """baseline - OpSim of the best log10 ranks (positive: found earlier than on baseline);
+    a frame indexed by (anomaly_class, metric) with one column per OpSim."""
+    best = best_ranks(results).xs("value", axis=1, level=1)
+    return best.rsub(best[baseline], axis=0)
+
+
+def plot_opsim_heatmap(results_dir, path, baseline=None, metric="log10_rank_top5", title=None):
+    """Heatmap of baseline - OpSim best log10 rank of one metric (best over the forests of each
+    OpSim): rows anomaly classes, columns OpSims. Positive (blue): found earlier than on
+    baseline."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Patch
+    from matplotlib.colors import LinearSegmentedColormap
 
     results = read_results(results_dir)
-    classes = sorted(results["anomaly_class"].unique())
     opsims = sorted(results["opsim"].unique())
-    width = 0.8 / len(opsims)
-    fig, axes = plt.subplots(len(METRICS), 1, figsize=(1.25 * len(classes) + 1.5, 3.0 * len(METRICS)), sharex=True)
-    for ax, (metric, label) in zip(axes, METRICS):
-        for j, anomaly_class in enumerate(classes):
-            sub = results[results["anomaly_class"] == anomaly_class]
-            for i, opsim in enumerate(opsims):
-                values = sub.loc[sub["opsim"] == opsim, metric].dropna().to_numpy()
-                if not len(values):
-                    continue
-                x = j - 0.4 + width * (i + 0.5)
-                if len(values) == 1:  # a single forest: a marker, not a degenerate box
-                    ax.plot([x], values, marker="o", markersize=8, color=OPSIM_COLORS[i % 4],
-                            markeredgecolor=TEXT, markeredgewidth=0.6, linestyle="none")
-                    continue
-                box = ax.boxplot(values, positions=[x], widths=width * 0.8,
-                                 patch_artist=True, showfliers=False, whis=(5, 95))
-                for patch in box["boxes"]:
-                    patch.set(facecolor=OPSIM_COLORS[i % 4], edgecolor=TEXT, linewidth=0.6)
-                for part in ("whiskers", "caps", "medians"):
-                    for line in box[part]:
-                        line.set(color=TEXT, linewidth=0.8)
-            # Random ranking: the k-th of n anomalies among n_normal + n objects.
-            n, n_normal = sub["n_anomalies"].median(), sub["n_normal"].median()
-            k = {"log10_rank_top1": 1, "log10_rank_top5": 5, "log10_rank_top5pct": max(1, np.ceil(0.05 * n))}[metric]
-            ax.hlines(np.log10(k * (n_normal + n) / (n + 1)), j - 0.45, j + 0.45, color=TEXT_SECONDARY,
-                      linestyle=(0, (1, 2)), linewidth=1.2)
-        ax.set_ylabel(f"log10 rank of\n{label}", color=TEXT, fontsize=9)
-        ax.grid(True, axis="y", color=GRID, linewidth=0.6)
-        ax.set_axisbelow(True)
-        ax.tick_params(colors=TEXT_SECONDARY, labelsize=8)
-        for spine in ax.spines.values():
-            spine.set_color(GRID)
-    axes[-1].set_xticks(range(len(classes)))
-    axes[-1].set_xticklabels(classes, rotation=30, ha="right", color=TEXT, fontsize=8)
-    handles = [Patch(facecolor=OPSIM_COLORS[i % 4], edgecolor=TEXT, linewidth=0.6, label=_short_opsim(o))
-               for i, o in enumerate(opsims)]
-    handles.append(plt.Line2D([], [], color=TEXT_SECONDARY, linestyle=(0, (1, 2)), label="random ranking"))
-    fig.legend(handles=handles, loc="upper center", ncol=len(handles), frameon=False, fontsize=9,
-               bbox_to_anchor=(0.5, 1.0))
-    if title:
-        fig.suptitle(title, y=1.03, color=TEXT)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    baseline = baseline or next(o for o in opsims if o.startswith("baseline"))
+    opsims = [baseline] + [o for o in opsims if o != baseline]
+    diff = opsim_differences(results, baseline)[opsims].xs(metric, level=1)
+    delta = diff.to_numpy(dtype=float)
+    vmax = max(float(np.nanmax(np.abs(delta))), 0.1)
+    cmap = LinearSegmentedColormap.from_list("red_blue", DIVERGING)
+    labels = list(diff.index)
+
+    fig, ax = plt.subplots(figsize=(1.9 * len(opsims) + 3.0, 0.45 * len(diff) + 1.8))
+    image = ax.imshow(delta, cmap=cmap, vmin=-vmax, vmax=vmax, aspect="auto")
+    for (r, c), value in np.ndenumerate(delta):
+        if c == 0 or np.isnan(value):
+            continue
+        ink = "#ffffff" if abs(value) > 0.6 * vmax else TEXT
+        ax.text(c, r, f"{value:+.2f}", ha="center", va="center", fontsize=7, color=ink)
+    ax.set_yticks(range(len(labels)))
+    ax.set_yticklabels(labels, fontsize=8, color=TEXT)
+    ax.set_xticks(range(len(opsims)))
+    ax.set_xticklabels(opsims, rotation=90, fontsize=8, color=TEXT)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    bar = fig.colorbar(image, ax=ax, fraction=0.05, pad=0.03)
+    bar.set_label("log10 rank: baseline - OpSim  (positive: found earlier)", fontsize=8, color=TEXT)
+    bar.ax.tick_params(labelsize=8, colors=TEXT_SECONDARY)
+    bar.outline.set_visible(False)
+    what = {"log10_rank_top1": "the top anomaly", "log10_rank_top5": "the 5th anomaly",
+            "log10_rank_top5pct": "the anomaly at 5% of the class"}[metric]
+    ax.set_title(title or f"Rank of {what} among normal objects, IsolationForest:\n"
+                 f"log10 rank on baseline - on each OpSim (positive: found earlier)", fontsize=9, color=TEXT)
+    fig.tight_layout()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
     return path
+
+
+def read_settings_any(results_dir):
+    """Settings of one result file of the directory (all OpSims share them)."""
+    from crazy_u.detect import read_settings
+
+    return read_settings(next(Path(results_dir).glob("*/ranks.parquet")))

@@ -5,7 +5,7 @@
     crazy-u-sim status configs/local.toml --watch 10   # progress of a run, from any terminal
     crazy-u-sim features configs/local.toml   # light-curve features of the finished chunks
     crazy-u-sim isoforest                     # IsolationForest anomaly ranks per OpSim and class
-    crazy-u-sim plot-detection output/detection/isoforest   # rank-metric figure, <dir>.png
+    crazy-u-sim plot-detection output/detection/isoforest   # heatmap vs baseline, <dir>.png
     crazy-u-sim list-models
 """
 
@@ -211,7 +211,7 @@ def cmd_isoforest(args):
 
     run_isolation_forest(
         args.features_dir, args.output_dir, args.opsims,
-        n_forests=args.n_forests, n_trees=args.n_trees, n_subsamples=args.n_subsamples,
+        n_subsamples=args.n_subsamples, n_trees=args.n_trees, random_seed=args.seed,
         n_jobs=args.n_jobs, overwrite=args.overwrite,
     )
     return 0
@@ -220,11 +220,10 @@ def cmd_isoforest(args):
 def cmd_plot_detection(args):
     from pathlib import Path
 
-    from crazy_u.plots import plot_rank_metrics
+    from crazy_u.plots import plot_opsim_heatmap
 
     results = Path(args.results_dir)
-    path = plot_rank_metrics(results, args.output or results.with_suffix(".png"), title=args.title)
-    print(path)
+    print(plot_opsim_heatmap(results, results.with_suffix(".png"), baseline=args.baseline))
     return 0
 
 
@@ -247,14 +246,14 @@ def main(argv=None):
     p.add_argument("--output-dir", default="output/detection/isoforest")
     p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
     p.add_argument("--n-trees", type=int, default=5000)
-    p.add_argument("--n-subsamples", type=int, default=4098)
-    p.add_argument("--n-forests", type=int, default=1, help="forests with random seeds 0..n-1")
+    p.add_argument("--n-subsamples", type=int, nargs="+", default=[64, 256, 1024, 4096, 1 << 14, 1 << 16],
+                   help="one forest per value")
+    p.add_argument("--seed", type=int, default=0, help="random seed of the forests")
     p.add_argument("--n-jobs", type=int, default=-1)
     p.add_argument("--overwrite", action="store_true")
-    p = sub.add_parser("plot-detection", help="rank-metric figure of a detection results directory")
+    p = sub.add_parser("plot-detection", help="heatmap of a detection results directory vs baseline: <dir>.png")
     p.add_argument("results_dir")
-    p.add_argument("--output", help="default: <results_dir>.png")
-    p.add_argument("--title")
+    p.add_argument("--baseline", help="OpSim to compare with (default: the one named baseline*)")
     p = sub.add_parser("status", help="show how many chunks of a run are finished")
     p.add_argument("config")
     p.add_argument("--watch", type=float, default=0, metavar="SECONDS", help="refresh every SECONDS")

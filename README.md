@@ -33,7 +33,7 @@ populations, so `output/features/<opsim>/` holds everything one OpSim's experime
 
 ```
 uv run crazy-u-sim features configs/local_6h.toml   # output/features/<opsim>/seed<N>.parquet
-uv run crazy-u-sim isoforest                        # output/detection/isoforest/<opsim>.parquet
+uv run crazy-u-sim isoforest                        # output/detection/isoforest/<opsim>/ranks.parquet
 uv run crazy-u-sim plot-detection output/detection/isoforest
 ```
 
@@ -41,9 +41,11 @@ Features (`src/crazy_u/features.py`): light-curve's per-band variability feature
 colours and Bazin fits in all bands, computed with `many` on the nested Arrow column, one
 file per OpSim and seed with a row group per model; null/NaN observations are dropped and
 never-observed objects skipped. Detection (`src/crazy_u/detect.py`): IsolationForests
-trained on the normal classes only (one per forest seed, pickled), scored on the normals
-plus each anomaly class; the metrics are log10 ranks of the top-1, 5th and 5%-of-class
-anomaly.
+trained on the normal classes only, separately for each OpSim, one per `n_subsamples` on a
+log2 grid (64 ... 65536; 5000 trees, seed 0, pickled), scored on the normals plus each
+anomaly class; the metrics are log10 ranks of the top-1, 5th and 5%-of-class anomaly. The
+figure compares the best rank over the forests of each OpSim with baseline's, for the 5th
+anomaly (`baseline - OpSim`, positive: found earlier).
 
 Each `<opsim>/seed<N>` run directory has a `manifest.json` with a hash of the `crazy_u` sources, the seed,
 the chunk size and the per-model counts. A run refuses to resume into a directory made by
