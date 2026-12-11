@@ -150,9 +150,22 @@ before the runs are done.}
 %% Single figure or table allowed in RNAAS (not both).
 \begin{figure}[ht!]
 \centering
-\fbox{\parbox{0.8\linewidth}{\centering\vspace{2cm}\todo{Figure: figure of merit per
-rare population for each of the four survey simulations.}\vspace{2cm}}}
-\caption{\todo{Caption.}}
+\includegraphics[width=\linewidth]{figures/isoforest_top5.pdf}
+\caption{Change in how early each rare population is found, relative to the baseline
+cadence. For each survey simulation separately, Isolation Forests (5000 trees) are
+trained on the normal populations only, one for each subsample size from 64 to 65\,536
+(powers of four), and rank all normal objects together with one rare population from
+most to least anomalous. Each cell is $\log_{10}$ of the rank of the fifth object of the
+rare population on \texttt{baseline\_v5.3.7\_10yrs} minus the same on the given
+simulation, each taken at its best subsample size; positive (blue) values mean the
+population is found earlier than with the baseline cadence. The baseline column gives
+its own $\log_{10}$ rank, with the rank and the rank expected from a random ordering in
+brackets. Framed cells mark the best simulation of each row (all of them, if tied) when
+it beats a random ordering at $p<0.01/24$ (hypergeometric probability of at least five
+rare objects among the first ranks, Bonferroni-corrected for the six forests and four
+simulations). The three simulation runs
+are pooled for each cadence: about $8\times10^5$ normal objects and 840--1\,800 objects per
+rare population (about $9\times10^4$ for SLSNe).}
 \label{fig:fom}
 \end{figure}
 

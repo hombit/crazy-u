@@ -18,6 +18,8 @@ dependencies = [
     "light-curve>=0.14",
     "coniferest>=0.2.4",
     "matplotlib>=3.11.2",
+    "scikit-learn>=1.9.1",
+    "lightgbm>=4.7.0",
 ]
 
 [project.optional-dependencies]

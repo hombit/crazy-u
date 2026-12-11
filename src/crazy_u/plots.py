@@ -48,10 +48,27 @@ def opsim_differences(results, baseline):
     return best.rsub(best[baseline], axis=0)
 
 
-def plot_opsim_heatmap(results_dir, path, baseline=None, metric="log10_rank_top5", title=None):
+METRIC_K = {"log10_rank_top1": lambda n: 1, "log10_rank_top5": lambda n: 5,
+            "log10_rank_top5pct": lambda n: max(1, int(np.ceil(0.05 * n)))}
+
+
+def random_p_value(rank, k, n_anomalies, n_normal):
+    """P(the k-th anomaly is at rank <= rank) in a random ordering of the normals and anomalies:
+    the hypergeometric probability of at least k anomalies among the first rank objects."""
+    from scipy.stats import hypergeom
+
+    return hypergeom.sf(k - 1, n_normal + n_anomalies, n_anomalies, rank)
+
+
+def plot_opsim_heatmap(results_dir, path, baseline=None, metric="log10_rank_top5pct", title=None, alpha=0.01):
     """Heatmap of baseline - OpSim best log10 rank of one metric (best over the forests of each
     OpSim): rows anomaly classes, columns OpSims. Positive (blue): found earlier than on
-    baseline."""
+    baseline.
+
+    In each row the best OpSim (all of them, if tied) is framed when its rank is significantly
+    better than a random ordering: p < alpha / (forests per OpSim x OpSims), a Bonferroni
+    correction for taking the best forest and the best OpSim.
+    """
     import matplotlib
 
     matplotlib.use("Agg")
@@ -70,11 +87,38 @@ def plot_opsim_heatmap(results_dir, path, baseline=None, metric="log10_rank_top5
 
     fig, ax = plt.subplots(figsize=(1.9 * len(opsims) + 3.0, 0.45 * len(diff) + 1.8))
     image = ax.imshow(delta, cmap=cmap, vmin=-vmax, vmax=vmax, aspect="auto")
+    # Baseline column: its own log10 rank, the rank, and the expected rank of a random ranking.
+    best = best_ranks(results).xs("value", axis=1, level=1)[baseline].xs(metric, level=1)
+    sizes = results[results["opsim"] == baseline].groupby("anomaly_class")[["n_anomalies", "n_normal"]].first()
+    for r, anomaly_class in enumerate(diff.index):
+        value = best[anomaly_class]
+        if np.isnan(value):
+            continue
+        n, n_normal = sizes.loc[anomaly_class]
+        k = METRIC_K[metric](n)
+        random_rank = k * (n_normal + n) / (n + 1)
+        # log10(rank / k): 0 for a perfect ranking (the k anomalies before every normal object).
+        ax.text(0, r, f"{value - np.log10(k):.2f}  ({10 ** value:.0f}; random {random_rank:.0f})",
+                ha="center", va="center",
+                fontsize=7, color=TEXT)
     for (r, c), value in np.ndenumerate(delta):
         if c == 0 or np.isnan(value):
             continue
         ink = "#ffffff" if abs(value) > 0.6 * vmax else TEXT
         ax.text(c, r, f"{value:+.2f}", ha="center", va="center", fontsize=7, color=ink)
+    # Frame the best OpSim of each row when it beats a random ordering significantly.
+    all_best = best_ranks(results).xs("value", axis=1, level=1)[opsims].xs(metric, level=1)
+    n_trials = results.groupby("opsim")["n_subsamples"].nunique().max() * len(opsims)
+    for r, anomaly_class in enumerate(diff.index):
+        row = all_best.loc[anomaly_class].to_numpy(dtype=float)
+        if np.all(np.isnan(row)):
+            continue
+        for c in np.flatnonzero(np.isclose(row, np.nanmin(row))):
+            sub = results[(results["opsim"] == opsims[c]) & (results["anomaly_class"] == anomaly_class)].iloc[0]
+            n, n_normal = int(sub["n_anomalies"]), int(sub["n_normal"])
+            rank = int(np.ceil(10 ** row[c]))  # tied ranks can be fractional
+            if random_p_value(rank, METRIC_K[metric](n), n, n_normal) < alpha / n_trials:
+                ax.add_patch(plt.Rectangle((c - 0.5, r - 0.5), 1, 1, fill=False, edgecolor=TEXT, linewidth=2.5))
     ax.set_yticks(range(len(labels)))
     ax.set_yticklabels(labels, fontsize=8, color=TEXT)
     ax.set_xticks(range(len(opsims)))
@@ -88,8 +132,11 @@ def plot_opsim_heatmap(results_dir, path, baseline=None, metric="log10_rank_top5
     bar.outline.set_visible(False)
     what = {"log10_rank_top1": "the top anomaly", "log10_rank_top5": "the 5th anomaly",
             "log10_rank_top5pct": "the anomaly at 5% of the class"}[metric]
-    ax.set_title(title or f"Rank of {what} among normal objects, IsolationForest:\n"
-                 f"log10 rank on baseline - on each OpSim (positive: found earlier)", fontsize=9, color=TEXT)
+    method = read_settings_any(results_dir).get("method", "").split()[0] or "detection"
+    ax.set_title(title or f"Rank of {what} among normal objects, {method}:\n"
+                 f"baseline: log10(rank / k), 0 = perfect; other OpSims: log10 rank on baseline - on the OpSim "
+                 f"(positive: found earlier)\nframed: best OpSim, "
+                 f"better than random at p < {alpha:g}/{n_trials}", fontsize=9, color=TEXT)
     fig.tight_layout()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

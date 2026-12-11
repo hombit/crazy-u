@@ -23,6 +23,7 @@ anomalous (coniferest accepts NaN, but NaN rows then score as more anomalous).
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -183,11 +184,119 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=
     return paths
 
 
+def tied_anomaly_ranks(normal_scores_sorted, anomaly_scores):
+    """anomaly_ranks with ties to normal scores counted half (classifier probabilities tie a lot)."""
+    a = np.sort(anomaly_scores)
+    below = np.searchsorted(normal_scores_sorted, a, side="left")
+    equal = np.searchsorted(normal_scores_sorted, a, side="right") - below
+    return below + 0.5 * equal + np.arange(1, len(a) + 1)
+
+
+CLASSIFIERS = {
+    # name: (description, default parameters, package for the manifest)
+    "lightgbm": ("LightGBM classifier, normal vs one anomaly class",
+                 {"n_estimators": 300, "learning_rate": 0.05, "num_leaves": 63}, "lightgbm"),
+    "random_forest": ("RandomForest classifier, normal vs one anomaly class",
+                      {"n_estimators": 200, "min_samples_leaf": 5, "max_features": "sqrt", "max_samples": 0.2},
+                      "scikit-learn"),
+}
+
+
+def _make_classifier(name, params, random_state, n_jobs):
+    if name == "lightgbm":
+        import lightgbm
+
+        return lightgbm.LGBMClassifier(random_state=random_state, n_jobs=n_jobs, verbose=-1, **params)
+    if name == "random_forest":
+        from sklearn.ensemble import RandomForestClassifier
+
+        return RandomForestClassifier(random_state=random_state, n_jobs=n_jobs, **params)
+    raise ValueError(f"unknown classifier {name!r}; known: {', '.join(CLASSIFIERS)}")
+
+
+def run_classifier(features_dir, output_dir, opsims=None, *, classifier="lightgbm", n_folds=5, params=None,
+                   random_state=0, n_jobs=-1, overwrite=False):
+    """Supervised baseline: for each OpSim and anomaly class, a classifier (CLASSIFIERS) separates
+    normal (0) from that class (1), unbalanced (no class weights; NaN handled by the trees).
+    Every object is scored out of fold (stratified K-fold), and the anomalies are ranked among
+    the normals by the predicted probability, with the same metrics as the IsolationForest
+    experiments. Results: <output_dir>/<opsim>/ranks.parquet (models are not kept).
+    """
+    from sklearn.model_selection import StratifiedKFold
+
+    from crazy_u.manifest import code_hash, environment
+
+    description, defaults, package = CLASSIFIERS[classifier]
+    params = {**defaults, **(params or {})}
+    features_dir, output_dir = Path(features_dir), Path(output_dir)
+    opsims = opsims or sorted(p.name for p in features_dir.iterdir() if p.is_dir())
+    settings = {
+        "method": description,
+        "params": params,
+        "n_folds": n_folds,
+        "random_state": random_state,
+        "features": detection_features(),
+        "nan": "native (sklearn trees)",
+        "code_hash": code_hash(DETECT_MODULES),
+        **environment((package, "scikit-learn", "numpy")),
+    }
+    paths = []
+    for opsim in opsims:
+        path = output_dir / opsim / "ranks.parquet"
+        paths.append(path)
+        if path.exists() and not overwrite:
+            logger.info(f"{path} exists, skipping")
+            continue
+        frame = load_opsim_features(features_dir, opsim)
+        rows = []
+        for anomaly_class in anomaly_classes(frame):
+            data = frame[~frame["is_uv_anomaly"] | (frame["model"] == anomaly_class)]
+            x = data[detection_features()].to_numpy(dtype=np.float32)
+            y = (data["model"] == anomaly_class).to_numpy()
+            probability = np.empty(len(y))
+            folds = list(StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=random_state).split(x, y))
+
+            def fit_fold(x, y, train, test, threads):
+                model = _make_classifier(classifier, params, random_state, threads)
+                return test, model.fit(x[train], y[train]).predict_proba(x[test])[:, 1]
+
+            # One model does not keep all cores busy: fit the folds concurrently in threads (the
+            # tree libraries release the GIL), sharing the cores between them.
+            cores = os.cpu_count() if n_jobs == -1 else n_jobs
+            with ThreadPoolExecutor(max_workers=len(folds)) as pool:
+                threads = max(1, cores // len(folds))
+                jobs = [pool.submit(fit_fold, x, y, train, test, threads) for train, test in folds]
+                for job in jobs:
+                    test, fold_probability = job.result()
+                    probability[test] = fold_probability
+            # Most anomalous first: score = -probability, as for the IsolationForest.
+            ranks = tied_anomaly_ranks(np.sort(-probability[~y]), -probability[y])
+            rows.append({
+                "anomaly_class": anomaly_class,
+                "n_normal": int((~y).sum()),
+                "n_anomalies": len(ranks),
+                **rank_metrics(ranks),
+            })
+            logger.info(f"{opsim} / {anomaly_class}: rank of the 5th anomaly {ranks[4]:.1f} of {len(y)}")
+        table = pa.Table.from_pandas(pd.DataFrame(rows), preserve_index=False)
+        seeds = sorted(frame["seed"].unique().tolist())
+        metadata = {SETTINGS_KEY: json.dumps({**settings, "opsim": opsim, "seeds": seeds}, sort_keys=True)}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        pq.write_table(table.replace_schema_metadata(metadata), tmp)
+        tmp.rename(path)
+        logger.info(f"Wrote {path}")
+    return paths
+
+
 def read_results(output_dir):
     """All result files of a method's output directory as one frame with an ``opsim`` column."""
     frames = []
     for path in sorted(Path(output_dir).glob("*/ranks.parquet")):
-        frames.append(pd.read_parquet(path).assign(opsim=path.parent.name))
+        frame = pd.read_parquet(path).assign(opsim=path.parent.name)
+        if "n_subsamples" not in frame:  # methods without a hyperparameter grid: one configuration
+            frame["n_subsamples"] = 0
+        frames.append(frame)
     return pd.concat(frames, ignore_index=True)
 
 

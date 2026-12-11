@@ -5,6 +5,7 @@
     crazy-u-sim status configs/local.toml --watch 10   # progress of a run, from any terminal
     crazy-u-sim features configs/local.toml   # light-curve features of the finished chunks
     crazy-u-sim isoforest                     # IsolationForest anomaly ranks per OpSim and class
+    crazy-u-sim classifier                    # supervised baseline (LightGBM), same rank metrics
     crazy-u-sim plot-detection output/detection/isoforest   # heatmap vs baseline, <dir>.png
     crazy-u-sim list-models
 """
@@ -227,6 +228,14 @@ def cmd_plot_detection(args):
     return 0
 
 
+def cmd_classifier(args):
+    from crazy_u.detect import run_classifier
+
+    run_classifier(args.features_dir, args.output_dir or f"output/detection/{args.model}", args.opsims,
+                   classifier=args.model, n_folds=args.n_folds, n_jobs=args.n_jobs, overwrite=args.overwrite)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="crazy-u-sim")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -251,6 +260,14 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0, help="random seed of the forests")
     p.add_argument("--n-jobs", type=int, default=-1)
     p.add_argument("--overwrite", action="store_true")
+    p = sub.add_parser("classifier", help="supervised baseline: a classifier, normal vs each anomaly class")
+    p.add_argument("--model", default="lightgbm", choices=["lightgbm", "random_forest"])
+    p.add_argument("--features-dir", default="output/features")
+    p.add_argument("--output-dir", help="default: output/detection/<model>")
+    p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
+    p.add_argument("--n-folds", type=int, default=5)
+    p.add_argument("--n-jobs", type=int, default=-1)
+    p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("plot-detection", help="heatmap of a detection results directory vs baseline: <dir>.png")
     p.add_argument("results_dir")
     p.add_argument("--baseline", help="OpSim to compare with (default: the one named baseline*)")
@@ -268,6 +285,8 @@ def main(argv=None):
         return 0
     if args.command == "isoforest":
         return cmd_isoforest(args)
+    if args.command == "classifier":
+        return cmd_classifier(args)
     if args.command == "plot-detection":
         return cmd_plot_detection(args)
     if args.command == "prefetch" and args.config is None:

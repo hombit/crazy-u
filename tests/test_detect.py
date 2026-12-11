@@ -68,3 +68,25 @@ def test_isolation_forest_trained_on_normals(tmp_path):
     best = best_ranks(results.assign(opsim="baseline"))
     weird_top1 = results.loc[results["anomaly_class"] == "weird", "log10_rank_top1"].min()
     assert best.loc[("weird", "log10_rank_top1"), ("baseline", "value")] == weird_top1  # min over forests
+
+
+def test_classifiers_and_ties(tmp_path):
+    from crazy_u.detect import run_classifier, tied_anomaly_ranks
+
+    # Ties with normals count half: an anomaly tied with two normals is ranked 2 (1 + 2/2).
+    assert list(tied_anomaly_ranks(np.array([0.0, 0.0, 1.0]), np.array([0.0]))) == [2.0]
+
+    rng = np.random.default_rng(1)
+    frame = pd.concat([
+        _features(rng, "normal_a", 600, 0.0, False, 1),
+        _features(rng, "weird", 30, 3.0, True, 1),
+    ], ignore_index=True)
+    path = tmp_path / "features" / "fake_opsim" / "seed1.parquet"
+    path.parent.mkdir(parents=True)
+    frame.to_parquet(path)
+    for name, params in (("random_forest", {"n_estimators": 20, "max_samples": None}),
+                         ("lightgbm", {"n_estimators": 30, "min_child_samples": 5})):
+        run_classifier(tmp_path / "features", tmp_path / name, classifier=name, params=params)
+        results = read_results(tmp_path / name)
+        assert (results["n_subsamples"] == 0).all() and len(results) == 1
+        assert results["log10_rank_top5"].iloc[0] < np.log10(10), name  # supervised: found first

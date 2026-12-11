@@ -34,7 +34,8 @@ populations, so `output/features/<opsim>/` holds everything one OpSim's experime
 ```
 uv run crazy-u-sim features configs/local_6h.toml   # output/features/<opsim>/seed<N>.parquet
 uv run crazy-u-sim isoforest                        # output/detection/isoforest/<opsim>/ranks.parquet
-uv run crazy-u-sim plot-detection output/detection/isoforest
+uv run crazy-u-sim classifier                       # output/detection/lightgbm/<opsim>/ranks.parquet
+uv run crazy-u-sim plot-detection output/detection/isoforest   # also output/detection/lightgbm
 ```
 
 Features (`src/crazy_u/features.py`): light-curve's per-band variability features, asinh
@@ -44,8 +45,12 @@ never-observed objects skipped. Detection (`src/crazy_u/detect.py`): IsolationFo
 trained on the normal classes only, separately for each OpSim, one per `n_subsamples` on a
 log2 grid (64 ... 65536; 5000 trees, seed 0, pickled), scored on the normals plus each
 anomaly class; the metrics are log10 ranks of the top-1, 5th and 5%-of-class anomaly. The
-figure compares the best rank over the forests of each OpSim with baseline's, for the 5th
-anomaly (`baseline - OpSim`, positive: found earlier).
+figure compares the best rank over the forests of each OpSim with baseline's for the
+anomaly at 5% of the class (`baseline - OpSim`, positive: found earlier; baseline column:
+log10(rank / k), 0 = perfect) and frames the best OpSim when it beats a random ordering
+(hypergeometric p, Bonferroni-corrected). `classifier` is the supervised counterpart:
+LightGBM (or `--model random_forest`), normal vs one anomaly class, unbalanced, scored out of
+fold (5-fold), with the same metrics and figure.
 
 Each `<opsim>/seed<N>` run directory has a `manifest.json` with a hash of the `crazy_u` sources, the seed,
 the chunk size and the per-model counts. A run refuses to resume into a directory made by
