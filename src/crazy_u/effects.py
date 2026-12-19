@@ -5,11 +5,28 @@ from lightcurvelynx.effects.effect_model import EffectModel
 
 LYMAN_ALPHA_AA = 1215.67
 BALMER_LIMIT_AA = 3646.0
+# Observer-frame wavelengths (Angstrom) seen by LSST u and not by g: u has more than 1% of its
+# peak throughput from 3275 to 4033 A, g from 3894 A (LSST throughputs 1.9).
+U_ONLY_WINDOW_AA = (3275.0, 3890.0)
+
+
+def _uv_mask(wavelengths, redshift, observer_frame_input, cutoff, observed_window):
+    """Wavelengths an effect changes: rest frame blueward of cutoff, or, with observed_window,
+    the rest-frame interval that redshifts into that observer-frame window (lo/(1+z), hi/(1+z)),
+    which keeps the change inside one observed band at every redshift."""
+    waves = np.asarray(wavelengths, dtype=float)
+    scale = 1.0 + (redshift or 0.0)
+    if observed_window is None:
+        return (waves / scale if observer_frame_input else waves) < cutoff
+    observed = waves if observer_frame_input else waves * scale
+    return (observed >= observed_window[0]) & (observed <= observed_window[1])
 
 
 class RestUVMagEffect(EffectModel):
     """Change the flux blueward of a rest-frame cutoff (the Balmer limit by default) by delta_mag,
-    optionally only during a window of rest-frame phases.
+    optionally only during a window of rest-frame phases. With ``observed_window`` (e.g.
+    U_ONLY_WINDOW_AA) the change instead covers the rest-frame wavelengths that land in that
+    observer-frame window, so that only one band sees it whatever the redshift.
 
     SED_new = SED_old * 10**(-0.4 * delta_mag) for rest-frame wavelength < cutoff and rest-frame
     phase (days since t0) in [uv_phase_start, uv_phase_end]; unchanged otherwise. Negative
@@ -30,7 +47,9 @@ class RestUVMagEffect(EffectModel):
         The rest-frame phase window in days relative to t0. Default: always on.
     cutoff : float
         Rest-frame cutoff wavelength in Angstroms, e.g. BALMER_LIMIT_AA (default)
-        or LYMAN_ALPHA_AA.
+        or LYMAN_ALPHA_AA. Ignored with observed_window.
+    observed_window : (float, float), optional
+        Observer-frame wavelength interval (Angstrom) the change is confined to.
     observer_frame_input : bool
         Whether apply() receives observer-frame wavelengths and times that need converting.
 
@@ -44,6 +63,7 @@ class RestUVMagEffect(EffectModel):
         uv_phase_start=-np.inf,
         uv_phase_end=np.inf,
         cutoff=BALMER_LIMIT_AA,
+        observed_window=None,
         observer_frame_input=False,
         **kwargs,
     ):
@@ -52,6 +72,7 @@ class RestUVMagEffect(EffectModel):
         self.add_effect_parameter("uv_phase_start", uv_phase_start)
         self.add_effect_parameter("uv_phase_end", uv_phase_end)
         self.cutoff = cutoff
+        self.observed_window = observed_window
         self.observer_frame_input = observer_frame_input
 
     def apply(
@@ -69,7 +90,7 @@ class RestUVMagEffect(EffectModel):
         if uv_delta_mag is None:
             raise ValueError("uv_delta_mag must be provided")
         scale = 1.0 + (redshift or 0.0) if self.observer_frame_input else 1.0
-        in_band = np.asarray(wavelengths, dtype=float) / scale < self.cutoff
+        in_band = _uv_mask(wavelengths, redshift, self.observer_frame_input, self.cutoff, self.observed_window)
 
         if np.isfinite(uv_phase_start) or np.isfinite(uv_phase_end):
             if t0 is None:
@@ -84,7 +105,8 @@ class RestUVMagEffect(EffectModel):
 
 
 def add_rest_uv_mag_effect(
-    model, uv_delta_mag, *, uv_phase_start=-np.inf, uv_phase_end=np.inf, cutoff=BALMER_LIMIT_AA
+    model, uv_delta_mag, *, uv_phase_start=-np.inf, uv_phase_end=np.inf, cutoff=BALMER_LIMIT_AA,
+    observed_window=None,
 ):
     """Add a RestUVMagEffect to the model, choosing the input frame from the model."""
     effect = RestUVMagEffect(
@@ -92,6 +114,7 @@ def add_rest_uv_mag_effect(
         uv_phase_start=uv_phase_start,
         uv_phase_end=uv_phase_end,
         cutoff=cutoff,
+        observed_window=observed_window,
         observer_frame_input=not getattr(model, "apply_redshift", True),
     )
     model.add_effect(effect)
@@ -141,94 +164,6 @@ def _rest_phases(times, t0, redshift, observer_frame_input):
     """Rest-frame days since t0 for the times an effect receives."""
     scale = 1.0 + (redshift or 0.0) if observer_frame_input else 1.0
     return (np.asarray(times, dtype=float) - t0) / scale
-
-
-class RestUVFlaresEffect(EffectModel):
-    """Short UV flares: delta_mag blueward of a rest-frame cutoff during several short windows.
-
-    For each object, ``uv_n_flares`` windows are drawn with a generator seeded by the
-    sampled ``uv_flare_seed``: start times uniform in rest-frame phase
-    [uv_flare_phase_start, uv_flare_phase_end] and durations uniform in
-    [uv_flare_duration_min, uv_flare_duration_max] (rest-frame days). Seeding from a sampled
-    parameter keeps every evaluation of one object consistent and the run reproducible.
-    Same frame handling as RestUVMagEffect; use add_rest_uv_flares_effect().
-    """
-
-    def __init__(
-        self,
-        uv_delta_mag,
-        uv_flare_seed,
-        *,
-        uv_n_flares=10,
-        uv_flare_phase_start=5.0,
-        uv_flare_phase_end=100.0,
-        uv_flare_duration_min=2.0 / 1440,
-        uv_flare_duration_max=20.0 / 1440,
-        cutoff=BALMER_LIMIT_AA,
-        observer_frame_input=False,
-        **kwargs,
-    ):
-        super().__init__(rest_frame=True, **kwargs)
-        for name, value in [
-            ("uv_delta_mag", uv_delta_mag),
-            ("uv_flare_seed", uv_flare_seed),
-            ("uv_n_flares", uv_n_flares),
-            ("uv_flare_phase_start", uv_flare_phase_start),
-            ("uv_flare_phase_end", uv_flare_phase_end),
-            ("uv_flare_duration_min", uv_flare_duration_min),
-            ("uv_flare_duration_max", uv_flare_duration_max),
-        ]:
-            self.add_effect_parameter(name, value)
-        self.cutoff = cutoff
-        self.observer_frame_input = observer_frame_input
-
-    @staticmethod
-    def flare_windows(seed, n, phase_start, phase_end, duration_min, duration_max):
-        """(starts, ends) of the flare windows in rest-frame days since t0."""
-        rng = np.random.default_rng(int(seed))
-        starts = rng.uniform(phase_start, phase_end, int(n))
-        return starts, starts + rng.uniform(duration_min, duration_max, int(n))
-
-    def apply(
-        self,
-        flux_density,
-        times=None,
-        wavelengths=None,
-        *,
-        uv_delta_mag,
-        uv_flare_seed,
-        uv_n_flares,
-        uv_flare_phase_start,
-        uv_flare_phase_end,
-        uv_flare_duration_min,
-        uv_flare_duration_max,
-        redshift=None,
-        t0=None,
-        **kwargs,
-    ):
-        scale = 1.0 + (redshift or 0.0) if self.observer_frame_input else 1.0
-        in_band = np.asarray(wavelengths, dtype=float) / scale < self.cutoff
-        starts, ends = self.flare_windows(
-            uv_flare_seed, uv_n_flares, uv_flare_phase_start, uv_flare_phase_end,
-            uv_flare_duration_min, uv_flare_duration_max,
-        )
-        phases = _rest_phases(times, t0, redshift, self.observer_frame_input)
-        in_flare = ((phases[:, None] >= starts) & (phases[:, None] <= ends)).any(axis=1)
-        factor = np.where(in_flare[:, None] & in_band[None, :], 10.0 ** (-0.4 * uv_delta_mag), 1.0)
-        return flux_density * factor
-
-
-def add_rest_uv_flares_effect(model, uv_delta_mag, uv_flare_seed, *, cutoff=BALMER_LIMIT_AA, **flare_kwargs):
-    """Add a RestUVFlaresEffect to the model, choosing the input frame from the model."""
-    effect = RestUVFlaresEffect(
-        uv_delta_mag,
-        uv_flare_seed,
-        cutoff=cutoff,
-        observer_frame_input=not getattr(model, "apply_redshift", True),
-        **flare_kwargs,
-    )
-    model.add_effect(effect)
-    return model
 
 
 class ObsBandStepEffect(EffectModel):

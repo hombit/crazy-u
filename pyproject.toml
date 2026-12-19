@@ -2,7 +2,7 @@
 name = "crazy-u"
 version = "0.1.0"
 description = "Simulate UV/u-band-weird transients and variables on Rubin OpSims with LightCurveLynx"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"  # eztaox needs jax 0.4.31: Python < 3.13
 dependencies = [
     "lightcurvelynx",
     "joblib",
@@ -20,6 +20,8 @@ dependencies = [
     "matplotlib>=3.11.2",
     "scikit-learn>=1.9.1",
     "lightgbm>=4.7.0",
+    "onnxruntime>=1.32.0",
+    "eztaox>=0.2.0",
 ]
 
 [project.optional-dependencies]
@@ -43,7 +45,3 @@ packages = ["src/crazy_u"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-[tool.uv.sources]
-# Kasen (2010) SN Ia companion model, LightCurveLynx PR #1038; back to PyPI once merged.
-lightcurvelynx = { git = "https://github.com/lincc-frameworks/lightcurvelynx", branch = "infant-ia" }

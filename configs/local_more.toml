@@ -30,11 +30,9 @@ num_samples = 10000
 
 # "*" twins
 [models.sn_ia_salt3_early_uv]
-[models.sn_ia_kasen]
 [models.sn_ii_shock_cooling]
 [models.unnova]
-[models.lfbot_minute_flares]
-[models.lfbot_late_plateau]
 [models.ldwarf_flare]
 [models.tde_uv]
+[models.slsn_uv]
 # Not available yet: agn and clagn (EzTaoX).

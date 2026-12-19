@@ -1,13 +1,15 @@
 """Registry of the simulated models: ordinary classes and their UV-modified ("*") twins.
 
-A model is registered as a factory ``factory(survey) -> lightcurvelynx model``. Factories run
+A model is registered as a factory ``factory(survey, **params) -> lightcurvelynx model``;
+twins take keyword parameters (brightness, windows, ...) whose defaults are the production
+values, so that variants can be simulated for detectability tests (crazy_u.pairs). Factories run
 inside the worker, so nothing heavy is pickled; they get the SurveyInfo to draw t0 within the
 survey span and (RA, Dec) within its footprint. Each registration also records:
 
 * ``rate_class``: the class in crazy_u.rates whose redshift distribution it uses;
 * ``twin_of``: the parent of a "*" twin, whose count it takes a fraction of (see cli.resolve_counts);
 * ``is_uv_anomaly``: whether the population is a UV anomaly ("*"), written to every output row;
-  True for all twins and for classes that are UV anomalies by themselves (SLSNe);
+  True for all twins;
 * ``simulate_kwargs``: model-specific simulate_lightcurves arguments (time windows).
 
 Counts are not modelled here: they come from the run config.
@@ -154,7 +156,6 @@ PRIORS = {
 SN_IA_ABS_MAG = ("normal", dict(loc=-19.3, scale=0.12))
 SN_II_PEAK_ABS_MAG_R = ("normal", dict(loc=-16.7, scale=1.0))
 SN_II_TEMPLATES = ("v19-2016bkv", "v19-2013fs", "v19-2004et", "v19-2009ib")
-LFBOT_PLATEAU_LUMINOSITY = ("lognormal", dict(mean=np.log(1e40), sigma=0.5))  # erg/s, verify
 
 
 # --------------------------------------------------------------------------------------
@@ -194,6 +195,17 @@ def _radec(survey, label):
     from lightcurvelynx.math_nodes.ra_dec_sampler import ObsTableUniformRADECSampler
 
     return ObsTableUniformRADECSampler(survey.obstable, node_label=label)
+
+
+def _window(observed_window):
+    """An observer-frame wavelength window: "u" for U_ONLY_WINDOW_AA, a (lo, hi) pair, or None."""
+    if isinstance(observed_window, str):
+        from crazy_u.effects import U_ONLY_WINDOW_AA
+
+        if observed_window != "u":
+            raise ValueError(f"unknown observed window {observed_window!r}, only 'u' is defined")
+        return U_ONLY_WINDOW_AA
+    return None if observed_window is None else tuple(observed_window)
 
 
 def _with_igm(model):
@@ -287,46 +299,21 @@ def sn_ia_salt3(survey):
 
 
 @register_model("sn_ia_salt3_early_uv", rate_class="sn_ia", twin_of="sn_ia_salt3", obs_time_window_offset=_IA_WINDOW)
-def sn_ia_salt3_early_uv(survey):
-    """* SN Ia, SALT3 +2u at rest -18 to -15 d from B max (about the first 3 d after explosion)."""
+def sn_ia_salt3_early_uv(survey, *, uv_delta_mag=-2.0, uv_phase_start=-18.0, uv_phase_end=-15.0,
+                         observed_window="u"):
+    """* SN Ia, SALT3 +2u at rest -18 to -15 d from B max (about the first 3 d after explosion).
+
+    The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA)."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
-    return add_rest_uv_mag_effect(_salt3(survey), -2.0, uv_phase_start=-18.0, uv_phase_end=-15.0)
+    return add_rest_uv_mag_effect(_salt3(survey), uv_delta_mag, uv_phase_start=uv_phase_start,
+                                  uv_phase_end=uv_phase_end, observed_window=_window(observed_window))
 
 
 @register_model("sn_ia_arnett", rate_class="sn_ia", obs_time_window_offset=(1e-3, 200.0))
 def sn_ia_arnett(survey):
     """SN Ia, Arnett model with redback's cutoff blackbody (redback type_1a)."""
     return _redback(survey, "type_1a", "sn_ia", "type_1a", "arnett", t0_before=30.0)
-
-
-KASEN_COMPANION = "a2e13"  # 1 Msun red giant at 2e13 cm: the strongest, longest UV excess of the grid
-
-
-@register_model("sn_ia_kasen", rate_class="sn_ia", twin_of="sn_ia_arnett", obs_time_window_offset=(1e-3, 200.0))
-def sn_ia_kasen(survey):
-    """* SN Ia with ejecta-companion interaction: sn_ia_arnett plus the Kasen (2010) excess.
-
-    The twin is exactly the parent (redback type_1a with PRIORS["type_1a"], the same
-    redshift, t0 and position) plus the interaction excess of LightCurveLynx's
-    KasenIaCompanionModel (PR #1038) alone (arnett_amplitude=0): max(K(theta) - K(theta_max), 0)
-    for the red-giant companion of the Kasen (2010) grid, which lasts the first ~10 d after
-    explosion; the viewing angle is isotropic (the model's default). The model's own Arnett
-    baseline is not used: it differs from redback type_1a (no UV cutoff or line, other
-    kappa_gamma and temperature floor), so the twin would differ from its parent by more than
-    the interaction. t0 is the explosion time.
-    """
-    from astropy.cosmology import Planck18
-    from lightcurvelynx.models.kasen_ia_companion import KasenIaCompanionModel
-    from lightcurvelynx.models.multi_object_model import AdditiveMultiObjectModel
-
-    parent = _redback(survey, "type_1a", "sn_ia", "type_1a", "kasen", t0_before=30.0, node_label="kasen_parent")
-    shared = dict(t0=parent.t0, ra=parent.ra, dec=parent.dec, redshift=parent.redshift)
-    excess = KasenIaCompanionModel(
-        KASEN_COMPANION, arnett_amplitude=0.0, cosmology=Planck18, node_label="kasen_excess", **shared
-    )
-    # IGM on each component: see sn_ii.
-    return AdditiveMultiObjectModel([parent, _with_igm(excess)], node_label="source", **shared)
 
 
 # --------------------------------------------------------------------------------------
@@ -395,7 +382,7 @@ def unnova(survey):
 # --------------------------------------------------------------------------------------
 # LFBOTs
 # --------------------------------------------------------------------------------------
-def _lfbot(survey, label="lfbot"):
+def _lfbot(survey, label="lfbot", z_max=None):
     from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc  # noqa: F401
     from astropy.cosmology import Planck18
 
@@ -407,7 +394,7 @@ def _lfbot(survey, label="lfbot"):
         t0=_t0_sampler(survey, before=10.0),
         ra=radec.ra,
         dec=radec.dec,
-        redshift=redshift_sampler("lfbot"),
+        redshift=redshift_sampler("lfbot", z_max),
         cosmology=Planck18,
         node_label="source",
     )
@@ -416,50 +403,11 @@ def _lfbot(survey, label="lfbot"):
 
 # The LFBOT model is undefined for t <= t0, so windows start just after t0.
 @register_model("lfbot", rate_class="lfbot", obs_time_window_offset=(1e-3, 200.0))
-def lfbot(survey):
-    """LFBOT, Metzger (2022) WR-BH merger model (with the local R^2 flux fix)."""
-    return _lfbot(survey)
+def lfbot(survey, *, z_max=None):
+    """LFBOT, Metzger (2022) WR-BH merger model (with the local R^2 flux fix).
 
-
-@register_model("lfbot_minute_flares", rate_class="lfbot", twin_of="lfbot", obs_time_window_offset=(1e-3, 200.0))
-def lfbot_minute_flares(survey):
-    """* LFBOT with ~10 UV flares of 2-20 min (+4u) within rest 5-100 d (AT2022tsd-like)."""
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-
-    from crazy_u.effects import add_rest_uv_flares_effect
-
-    seed = NumpyRandomFunc("integers", low=0, high=2**31 - 1)
-    return add_rest_uv_flares_effect(_lfbot(survey), -4.0, seed)
-
-
-@register_model("lfbot_late_plateau", rate_class="lfbot", twin_of="lfbot", obs_time_window_offset=(1e-3, 3000.0))
-def lfbot_late_plateau(survey):
-    """* LFBOT plus a constant hot UV plateau from rest ~700 d (AT2018cow-like, 714-1474 d)."""
-    from astropy.cosmology import Planck18
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-    from lightcurvelynx.models.multi_object_model import AdditiveMultiObjectModel
-
-    from crazy_u.lfbot import FixedLFBOTModel, make_hot_plateau
-    from crazy_u.rates import redshift_sampler
-
-    radec = _radec(survey, "lfbot_plateau_radec")
-    shared = dict(
-        t0=_t0_sampler(survey, before=10.0),
-        ra=radec.ra,
-        dec=radec.dec,
-        redshift=redshift_sampler("lfbot"),
-        cosmology=Planck18,
-    )
-    transient = FixedLFBOTModel(node_label="transient", **shared)
-    plateau = make_hot_plateau(
-        luminosity=_prior(LFBOT_PLATEAU_LUMINOSITY),
-        temperature=NumpyRandomFunc("uniform", low=3e4, high=5e4),
-        phase_on=700.0,
-        node_label="plateau",
-        **shared,
-    )
-    # IGM on each component: see sn_ii.
-    return AdditiveMultiObjectModel([_with_igm(transient), _with_igm(plateau)], node_label="source", **shared)
+    z_max truncates the redshift distribution (for detectability tests)."""
+    return _lfbot(survey, z_max=z_max)
 
 
 # --------------------------------------------------------------------------------------
@@ -513,33 +461,103 @@ def tde(survey):
 
 
 @register_model("tde_uv", rate_class="tde", twin_of="tde", obs_time_window_offset=(1e-3, 400.0))
-def tde_uv(survey):
-    """* TDE +1u over the whole flare (rest 0-220 d from disruption, ~ -20 to +200 d from peak)."""
+def tde_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=0.0, uv_phase_end=220.0, observed_window="u"):
+    """* TDE +1u over the whole flare (rest 0-220 d from disruption, ~ -20 to +200 d from peak).
+
+    The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA): with a
+    fixed rest-frame cutoff (the Balmer limit) it would fall mostly in g at these redshifts."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
     model = _redback(survey, "tde_analytical", "tde", "tde_analytical", "tde_uv", t0_before=60.0)
-    return add_rest_uv_mag_effect(model, -1.0, uv_phase_start=0.0, uv_phase_end=220.0)
+    return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end,
+                                  observed_window=_window(observed_window))
 
 
 # --------------------------------------------------------------------------------------
-# AGN (EzTaoX, not installed yet)
+# AGN: EzTaoX damped random walks on a quasar luminosity function (crazy_u.agn)
 # --------------------------------------------------------------------------------------
+def _amp_scale(params):
+    """EzTaoX per-band log amplitudes, all six bands as given (the default prepends a 0)."""
+    import jax.numpy as jnp
+
+    return jnp.atleast_1d(params["log_amp_scale"])
+
+
+def _agn(survey, z_max=None):
+    import warnings
+
+    from eztaox.kernels.quasisep import Exp
+    from lightcurvelynx.math_nodes.basic_math_node import BasicMathNode
+    from lightcurvelynx.math_nodes.given_sampler import TableSampler
+    from lightcurvelynx.models.eztaox_models import EzTaoXWrapperModel
+
+    from crazy_u.agn import BANDS, population_table
+
+    table = population_table(z_max)
+    rows = TableSampler(table.drop(columns="weight"), weights=np.array(table["weight"], dtype=float),
+                        node_label="agn_population")  # a copy: TableSampler normalizes it in place
+    radec = _radec(survey, "agn_radec")
+    log_tau = BasicMathNode("log(tau)", tau=rows.tau_obs, backend="numpy", node_label="agn_log_tau")
+    log_sigma = [BasicMathNode("log(sf / sqrt(2.0))", sf=getattr(rows, f"sf_{band}"), backend="numpy",
+                               node_label=f"agn_log_sigma_{band}") for band in BANDS]
+    with warnings.catch_warnings():
+        # The redshift is kept as a parameter for the outputs; its physics is in the baseline magnitudes.
+        warnings.filterwarnings("ignore", message=".*does not support redshift.*")
+        return EzTaoXWrapperModel(
+            Exp(scale=1.0, sigma=1.0),
+            log_kernel_param=[log_tau, 0.0],  # (log tau [observer days], log kernel sigma); sigma is per band
+            log_amp_scale=log_sigma,
+            amp_scale_func=_amp_scale,
+            baseline_mags={band: getattr(rows, f"mag_{band}") for band in BANDS},
+            band_list=list(BANDS),
+            t0=float(np.min(survey.obstable["time"])),
+            ra=radec.ra,
+            dec=radec.dec,
+            redshift=rows.z,
+            node_label="source",
+        )
+
+
 @register_model("agn")
-def agn(survey):
-    """AGN, EzTaoX multiband damped random walk."""
-    raise NotImplementedError("agn needs eztaox (and jax); the quasar luminosity function is still open")
+def agn(survey, *, z_max=None):
+    """AGN: EzTaoX multiband damped random walk, PD16 luminosity function, MacLeod (2010) DRW
+    parameters and composite-quasar colors (crazy_u.agn)."""
+    return _agn(survey, z_max)
 
 
 @register_model("clagn", twin_of="agn")
-def clagn(survey):
-    """* Changing-look AGN: +1 mag observer-frame u for 1-3 yr from a random start."""
-    raise NotImplementedError("clagn needs eztaox (and jax); use crazy_u.effects.ObsBandStepEffect")
+def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 365.25, z_max=None):
+    """* Changing-look AGN: the parent AGN with its observed u flux brighter by -step_delta_mag
+    for 1-3 yr (observer frame) from a start uniform over the survey; other bands unchanged."""
+    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
+
+    from crazy_u.effects import ObsBandStepEffect
+
+    model = _agn(survey, z_max)
+    times = np.asarray(survey.obstable["time"])
+    model.add_effect(ObsBandStepEffect(
+        step_delta_mag,
+        NumpyRandomFunc("uniform", low=times.min(), high=times.max()),
+        NumpyRandomFunc("uniform", low=duration_min, high=duration_max),
+        band="u",
+    ))
+    return model
 
 
 # --------------------------------------------------------------------------------------
-# SLSNe (UV-weird by themselves; no twin)
+# SLSNe: an ordinary class with a UV twin
 # --------------------------------------------------------------------------------------
-@register_model("slsn", rate_class="slsn", is_uv_anomaly=True, obs_time_window_offset=(1e-3, 1000.0))
+@register_model("slsn", rate_class="slsn", obs_time_window_offset=(1e-3, 1000.0))
 def slsn(survey):
     """SLSN, redback magnetar model with cutoff blackbody; rest cutoff 2000-4000 A."""
     return _redback(survey, "slsn", "slsn", "slsn", "slsn", t0_before=100.0)
+
+
+@register_model("slsn_uv", rate_class="slsn", twin_of="slsn", obs_time_window_offset=(1e-3, 1000.0))
+def slsn_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=-np.inf, uv_phase_end=np.inf, observed_window="u"):
+    """* SLSN with a UV excess in the rest-frame wavelengths observed in u (U_ONLY_WINDOW_AA)."""
+    from crazy_u.effects import add_rest_uv_mag_effect
+
+    model = _redback(survey, "slsn", "slsn", "slsn", "slsn", t0_before=100.0)
+    return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end,
+                                  observed_window=_window(observed_window))

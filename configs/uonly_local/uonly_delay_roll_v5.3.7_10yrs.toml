@@ -1,0 +1,9 @@
+# Local copy of the Delta u-only run (seed 20261217), one OpSim: features only.
+opsim_dir = "data/opsim"
+output_dir = "output/uonly/lightcurves"
+opsims = ["delay_roll_v5.3.7_10yrs"]
+[run]
+seed = 20261217
+[models.sn_ia_salt3]
+[features]
+n_jobs = 3

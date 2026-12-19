@@ -2,7 +2,13 @@ import numpy as np
 import pytest
 from lightcurvelynx.models.basic_models import ConstantSEDModel
 
-from crazy_u.effects import BALMER_LIMIT_AA, LYMAN_ALPHA_AA, RestUVMagEffect, add_rest_uv_mag_effect
+from crazy_u.effects import (
+    BALMER_LIMIT_AA,
+    LYMAN_ALPHA_AA,
+    U_ONLY_WINDOW_AA,
+    RestUVMagEffect,
+    add_rest_uv_mag_effect,
+)
 
 
 def test_apply_rest_and_observed_frames():
@@ -128,25 +134,6 @@ def test_default_cutoff_is_balmer():
     np.testing.assert_allclose(ratio[0], [10**0.4, 10**0.4, 1.0])
 
 
-def test_flare_windows_reproducible_and_applied():
-    from crazy_u.effects import RestUVFlaresEffect
-
-    kw = dict(seed=123, n=5, phase_start=5.0, phase_end=100.0, duration_min=0.01, duration_max=0.02)
-    s1, e1 = RestUVFlaresEffect.flare_windows(**kw)
-    s2, e2 = RestUVFlaresEffect.flare_windows(**kw)
-    np.testing.assert_array_equal(s1, s2)
-    assert np.all((e1 - s1 >= 0.01) & (e1 - s1 <= 0.02))
-
-    effect = RestUVFlaresEffect(-4.0, 123, uv_n_flares=5)
-    times = np.array([0.5 * (s1[0] + e1[0]), e1.max() + 1.0])  # inside the first flare, after all
-    out = effect.apply(
-        np.ones((2, 2)), times=times, wavelengths=np.array([3000.0, 5000.0]), uv_delta_mag=-4.0,
-        uv_flare_seed=123, uv_n_flares=5, uv_flare_phase_start=5.0, uv_flare_phase_end=100.0,
-        uv_flare_duration_min=0.01, uv_flare_duration_max=0.02, redshift=0.0, t0=0.0,
-    )
-    np.testing.assert_allclose(out, [[10**1.6, 1.0], [1.0, 1.0]])
-
-
 def test_band_step():
     from crazy_u.effects import ObsBandStepEffect
 
@@ -157,3 +144,23 @@ def test_band_step():
         np.ones(4), times=times, filters=filters, step_delta_mag=-1.0, step_start=100.0, step_duration=50.0
     )
     np.testing.assert_allclose(out, [1.0, 10**0.4, 1.0, 1.0])
+
+
+@pytest.mark.parametrize("z", [0.05, 0.44, 1.0])
+def test_observed_window_stays_in_u(z):
+    """With observed_window the change covers exactly the observed u-only wavelengths, at any z,
+    for models redshifted by LightCurveLynx (rest-frame input)."""
+    kwargs = dict(brightness=100.0, t0=0.0, ra=0.0, dec=0.0, redshift=z, node_label="src")
+    plain = ConstantSEDModel(**kwargs)
+    modified = add_rest_uv_mag_effect(ConstantSEDModel(**kwargs), -2.0, observed_window=U_ONLY_WINDOW_AA)
+    lo, hi = U_ONLY_WINDOW_AA
+    waves = np.array([lo - 50.0, lo + 50.0, hi - 50.0, hi + 50.0, 4770.0])
+    ratio = modified.evaluate_sed(np.array([1.0]), waves) / plain.evaluate_sed(np.array([1.0]), waves)
+    np.testing.assert_allclose(ratio[0], [1.0, 10**0.8, 10**0.8, 1.0, 1.0])
+
+
+def test_observed_window_observer_frame_input():
+    effect = RestUVMagEffect(-1.0, observed_window=U_ONLY_WINDOW_AA, observer_frame_input=True)
+    waves = np.array([3000.0, 3500.0, 4500.0])
+    out = effect.apply(np.ones((1, 3)), wavelengths=waves, uv_delta_mag=-1.0, redshift=0.5)
+    np.testing.assert_allclose(out, [[1.0, 10**0.4, 1.0]])

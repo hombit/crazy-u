@@ -69,8 +69,8 @@ def test_dask_local(opsim_dir, tmp_path):
 def test_resolve_counts():
     from crazy_u.cli import resolve_counts
 
-    counts = resolve_counts({"tde": {"num_samples": 1000}, "tde_uv": {}, "lfbot": {"num_samples": 50}, "lfbot_late_plateau": {}})
-    assert counts == {"tde": 1000, "tde_uv": 10, "lfbot": 50, "lfbot_late_plateau": 1}
+    counts = resolve_counts({"tde": {"num_samples": 1000}, "tde_uv": {}, "slsn": {"num_samples": 50}, "slsn_uv": {}})
+    assert counts == {"tde": 1000, "tde_uv": 10, "slsn": 50, "slsn_uv": 1}
     assert resolve_counts({"tde": {"num_samples": 1000}, "tde_uv": {"num_samples": 300}})["tde_uv"] == 300
     with pytest.raises(ValueError):
         resolve_counts({"tde_uv": {}})
@@ -110,3 +110,21 @@ def test_per_model_chunk_size(tmp_path):
     tasks = make_tasks({"constant": 25, "lfbot": 25}, ["x"], opsim_dir=tmp_path, output_dir=tmp_path, chunk_size=sizes)
     by_model = {m: [t.num_samples for t in tasks if t.model == m] for m in ("constant", "lfbot")}
     assert by_model == {"constant": [4, 4, 4, 4, 4, 4, 1], "lfbot": [10, 10, 5]}
+
+
+def test_paired_twins(opsim_dir, tmp_path):
+    """With pair_twins, twin object i of chunk k is parent object i of chunk k (same redshift,
+    t0, position), with independent noise; the twin takes the parent's chunk size."""
+    tasks = make_tasks({"tde": 6, "tde_uv": 6}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path,
+                       chunk_size={"default": 2, "tde": 3}, base_seed=5, pair_twins=True)
+    twin_tasks = [t for t in tasks if t.model == "tde_uv"]
+    assert [t.num_samples for t in twin_tasks] == [3, 3] and all(t.pair_with == "tde" for t in twin_tasks)
+    done, failed = run_tasks(tasks, backend="sequential")
+    assert not failed, failed[0][1]
+    df = _read_all(done).sort_values(["model", "object_id"])
+    parent, twin = df[df.model == "tde"], df[df.model == "tde_uv"]
+    for column in ("z", "t0", "ra", "dec"):
+        np.testing.assert_allclose(parent[column].to_numpy(), twin[column].to_numpy())
+    with pytest.raises(ValueError, match="pair_twins"):
+        make_tasks({"tde": 6, "tde_uv": 5}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path, chunk_size=3,
+                   pair_twins=True)

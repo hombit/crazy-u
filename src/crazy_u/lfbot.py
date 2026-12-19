@@ -125,32 +125,3 @@ class FixedLFBOTModel(LFBOTModel):
                 b_nu = eval_blackbody_aa_k(temp, wavelengths)  # erg s^-1 cm^-2 Hz^-1 sr^-1
                 total[i] += np.pi * (radius[i] / d_cm) ** 2 * b_nu * b_unit
         return total
-
-
-def make_hot_plateau(*, luminosity, temperature, phase_on, t0, ra, dec, redshift, cosmology, node_label):
-    """A constant hot blackbody of the given bolometric luminosity, on for rest phase >= phase_on.
-
-    Used as an additive component next to an LFBOT for its late UV plateau.
-    """
-    from lightcurvelynx.models.physical_model import SEDModel
-
-    class _HotPlateau(SEDModel):
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs)
-            self.add_parameter("plateau_luminosity", luminosity, description="Bolometric luminosity, erg/s")
-            self.add_parameter("plateau_temperature", temperature, description="Blackbody temperature, K")
-            self.add_parameter("plateau_phase_on", phase_on, description="Rest-frame days after t0")
-
-        def compute_sed(self, times, wavelengths, graph_state):
-            # times are rest-frame here (LightCurveLynx redshifts this model itself).
-            params = self.get_local_params(graph_state)
-            temp = params["plateau_temperature"]
-            lum = params["plateau_luminosity"]
-            radius = np.sqrt(lum / (4 * np.pi * const.sigma_sb.cgs.value * temp**4))
-            d_cm = (params["distance"] * u.pc).to_value(u.cm)
-            b_nu = eval_blackbody_aa_k(temp, wavelengths)
-            sed = np.pi * (radius / d_cm) ** 2 * b_nu * (u.erg / u.s / u.cm**2 / u.Hz).to(u.nJy)
-            on = (np.asarray(times) - params["t0"]) >= params["plateau_phase_on"]
-            return np.where(on[:, None], sed[None, :], 0.0)
-
-    return _HotPlateau(t0=t0, ra=ra, dec=dec, redshift=redshift, cosmology=cosmology, node_label=node_label)

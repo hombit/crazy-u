@@ -69,9 +69,50 @@ def prefetch(names, opsim_dir, force=False):
     return paths
 
 
+NOISE_MODELS = ("poisson", "uncleval")
+
+
+def noise_model(name):
+    """A LightCurveLynx flux noise model: "poisson" (from the OpSim sky, seeing and exposure) or
+    "uncleval" (the Poisson errors corrected with the uncle-val model trained on Rubin DP2 forced
+    photometry; LightCurveLynx downloads it once)."""
+    from lightcurvelynx.noise_models.base_noise_models import PoissonFluxNoiseModel
+
+    if name == "poisson":
+        return PoissonFluxNoiseModel()
+    if name == "uncleval":
+        return _single_thread_uncleval()(PoissonFluxNoiseModel())
+    raise ValueError(f"unknown noise model {name!r}, known: {NOISE_MODELS}")
+
+
 @lru_cache(maxsize=1)
-def load_survey(name, opsim_dir):
-    """Load an OpSim as a LightCurveLynx SurveyInfo, caching the last one per worker process.
+def _single_thread_uncleval():
+    """UncleValCorrectedNoiseModel whose onnxruntime session runs on one thread.
+
+    By default onnxruntime starts a thread per core of the machine in every process: with
+    one process per core (loky, Slurm nodes) that oversubscribes the node many times over.
+    """
+    import onnxruntime as ort
+    from lightcurvelynx.noise_models.uncle_val_noise_model import UncleValCorrectedNoiseModel
+
+    class SingleThreadUncleVal(UncleValCorrectedNoiseModel):
+        @property
+        def session(self):
+            if self._session is None:
+                options = ort.SessionOptions()
+                options.intra_op_num_threads = 1
+                options.inter_op_num_threads = 1
+                self._session = ort.InferenceSession(str(self.model_path), sess_options=options,
+                                                     providers=self.providers)
+            return self._session
+
+    return SingleThreadUncleVal
+
+
+@lru_cache(maxsize=1)
+def load_survey(name, opsim_dir, noise="poisson"):
+    """Load an OpSim as a LightCurveLynx SurveyInfo with the given noise model, caching the
+    last one per worker process.
 
     Only one is kept to bound worker memory; tasks are ordered OpSim-major so consecutive
     tasks on a worker mostly reuse it.
@@ -83,4 +124,4 @@ def load_survey(name, opsim_dir):
     if not path.exists():
         raise FileNotFoundError(f"{path} not found, run `crazy-u-sim prefetch` first")
     query = f"SELECT {', '.join(OPSIM_COLUMNS)} FROM observations"
-    return SurveyInfo(OpSim.from_db(path, sql_query=query), survey_name="LSST")
+    return SurveyInfo(OpSim.from_db(path, sql_query=query), survey_name="LSST", noise_model=noise_model(noise))

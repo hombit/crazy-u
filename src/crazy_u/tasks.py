@@ -14,6 +14,11 @@ columns, so all outputs can be concatenated or read as one dataset.
 Seeds come from a SeedSequence keyed by (base_seed, model, opsim, chunk): results do not
 depend on how tasks are scheduled, and re-running a single task reproduces it exactly.
 
+Paired twins (``pair_twins``): a "*" twin with as many objects as its parent uses the parent's
+chunk size and samples its parameters with the parent chunk's seed, so that object i of twin
+chunk k is object i of parent chunk k with the UV change (same redshift, t0, position and
+physics); its noise comes from its own seed, independent of the parent's.
+
 Tasks of every stage (this module's simulation tasks, crazy_u.features' feature tasks) share
 one interface, which crazy_u.runner relies on: a picklable object with ``label`` (for logs),
 ``output_path`` and ``run(overwrite=False) -> output_path``, which skips finished outputs.
@@ -65,6 +70,8 @@ class Task:
     opsim_dir: str
     output_dir: str
     simulate_kwargs: dict = field(default_factory=dict, hash=False)
+    noise: str = "poisson"
+    pair_with: str | None = None  # parent model whose parameters this twin chunk reuses
 
     @property
     def label(self):
@@ -79,12 +86,19 @@ class Task:
 
     @property
     def seed(self):
-        return np.random.SeedSequence(
-            [self.base_seed, _name_key(self.model), _name_key(self.opsim), self.chunk]
-        )
+        return self._seed(self.model)
+
+    @property
+    def parameter_seed(self):
+        """Seed of the parameter draws: the parent chunk's for a paired twin, else self.seed."""
+        return self._seed(self.pair_with or self.model)
+
+    def _seed(self, model):
+        return np.random.SeedSequence([self.base_seed, _name_key(model), _name_key(self.opsim), self.chunk])
 
 
-def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0, simulate_kwargs=None):
+def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0, simulate_kwargs=None,
+               noise="poisson", pair_twins=False):
     """Build the task list.
 
     Parameters
@@ -99,6 +113,11 @@ def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0
         OpSim names, see crazy_u.opsims.OPSIM_URLS.
     simulate_kwargs : dict[str, dict], optional
         Per-model overrides of simulate_lightcurves keyword arguments.
+    noise : str
+        The noise model, see crazy_u.opsims.noise_model.
+    pair_twins : bool
+        Make every twin whose parent is in ``models`` the object-by-object counterpart of its
+        parent (see the module docstring). Requires equal counts.
     """
     simulate_kwargs = simulate_kwargs or {}
     tasks = []
@@ -106,7 +125,13 @@ def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0
     for opsim in opsims:
         for model, total in models.items():
             kwargs = {**get_model(model).simulate_kwargs, **simulate_kwargs.get(model, {})}
-            size = chunk_size.get(model, chunk_size["default"]) if isinstance(chunk_size, dict) else chunk_size
+            parent = get_model(model).twin_of if pair_twins else None
+            if parent is not None and parent not in models:
+                parent = None
+            if parent is not None and models[parent] != total:
+                raise ValueError(f"pair_twins: {model} has {total} objects, its parent {parent} {models[parent]}")
+            size_of = parent or model
+            size = chunk_size.get(size_of, chunk_size["default"]) if isinstance(chunk_size, dict) else chunk_size
             for chunk in range(math.ceil(total / size)):
                 tasks.append(
                     Task(
@@ -119,6 +144,8 @@ def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0
                         opsim_dir=str(opsim_dir),
                         output_dir=str(output_dir),
                         simulate_kwargs=kwargs,
+                        noise=noise,
+                        pair_with=parent,
                     )
                 )
     return tasks
@@ -135,8 +162,14 @@ def run_task(task, overwrite=False):
     if path.exists() and not overwrite:
         return path
 
-    survey = load_survey(task.opsim, task.opsim_dir)
+    survey = load_survey(task.opsim, task.opsim_dir, task.noise)
     model = get_model(task.model).factory(survey)
+    graph_state = None
+    if task.pair_with is not None:
+        # The parent chunk's parameters: its simulation draws them first from the same seed.
+        graph_state = model.sample_parameters(
+            num_samples=task.num_samples, rng_info=np.random.default_rng(task.parameter_seed)
+        )
     rng = np.random.default_rng(task.seed)
     results = simulate_lightcurves(
         model,
@@ -144,6 +177,7 @@ def run_task(task, overwrite=False):
         survey,
         rng=rng,
         progress_bar=False,
+        graph_state=graph_state,
         **task.simulate_kwargs,
     )
 
