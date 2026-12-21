@@ -16,16 +16,17 @@ uv run crazy-u-sim list-models
 uv run crazy-u-sim prefetch configs/uonly.toml   # download the OpSims into opsim_dir
 uv run crazy-u-sim run configs/uonly.toml        # simulate (loky, local processes)
 uv run crazy-u-sim features configs/uonly.toml   # output/uonly/features/<opsim>/seed<N>.parquet
-uv run crazy-u-sim classifier --features-dir output/uonly/features --output-dir output/uonly/detection/lightgbm
+uv run crazy-u-sim classifier                   # output/uonly/detection/lightgbm/<opsim>/
 uv run crazy-u-sim bootstrap output/uonly/detection/lightgbm
 uv run crazy-u-sim plot-recall output/uonly/detection/lightgbm paper/figures/recall.pdf
 uv run pytest
 ```
 
 `configs/uonly.toml` is the paper's run. On Delta it ran as two single-node Slurm jobs of two
-OpSims each, with `opsims = [...]` in the config. `isoforest` (IsolationForests trained on the
-ordinary objects) and `aadforest` (active anomaly detection with a simulated expert) take the
-same `--features-dir` and write their own detection directories.
+OpSims each, with `opsims = [...]` in the config. The detection commands, `classifier`,
+`isoforest` (IsolationForests trained on the ordinary objects) and `aadforest` (active anomaly
+detection with a simulated expert), read `output/uonly/features` and write
+`output/uonly/detection/<method>` unless `--features-dir` and `--output-dir` say otherwise.
 
 Work is split into tasks of one (model, OpSim, chunk) each. Each task writes its own
 `<output_dir>/<opsim>/seed<N>/<model>/chunk-NNNNN.parquet` with `model`, `opsim`, `chunk` and

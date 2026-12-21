@@ -1,30 +1,37 @@
-"""Anomaly-detection experiments on the light-curve features, per OpSim.
+"""Detection experiments on the light-curve features, one OpSim at a time.
 
-IsolationForest: for each OpSim independently (features of all seeds pooled: seeds are
-complementary samples of the same populations), forests are trained on the "normal" classes
-only (``is_uv_anomaly`` False), one per n_subsamples value on a log2 grid (N_SUBSAMPLES),
-with a fixed random seed, and pickled. Each forest then ranks
-all normal objects plus one anomaly class from most to least anomalous, for each anomaly
-class. The metrics are the 1-based ranks of the top-1 anomaly, of the 5th and of the 10th,
-reported as log10(rank); and
-the recall at normal budgets: the share of the anomaly class that scores above the
-ceil(f * n_normal) most anomalous-looking normals, for f in NORMAL_FRACTIONS.
+Each OpSim is analysed separately, with the features of all its seeds pooled (seeds are
+complementary samples of the same populations). An object is "normal" (an ordinary population,
+``is_uv_anomaly`` False) or belongs to an anomaly class (a rare population, ``model``).
 
-Results, one directory per OpSim: <output_dir>/<opsim>/ranks.parquet, one row per (forest
-n_subsamples, anomaly class), with the settings in the file metadata; scores.parquet, the
-score of every object (ID columns and one ``score_nsub<N>`` column per forest); and the
-forests <output_dir>/<opsim>/forests/nsub<N>.pkl (a dict with the forest, the features and
-the NaN fill values).
+Methods. Each writes <output_dir>/<opsim>/ranks.parquet, one row of metrics per anomaly class
+and method setting, and scores.parquet, the score of every object (ID columns and one column
+per score; lower is more anomalous), both with the settings in the file metadata:
 
-Uncertainties: ``bootstrap`` resamples the scored objects (normals and each anomaly class
-separately, with replacement) and recomputes the metrics of every forest, into
+- ``run_classifier`` (the paper's): for each anomaly class a LightGBM classifier, normal vs
+  that class, scores every object out of fold (stratified K-fold), repeated n_repeats times
+  with other folds and random states. ranks has a ``repeat`` column, scores a
+  ``score_r<repeat>_<class>`` column per repeat and class. LightGBM handles NaN itself.
+- ``run_isolation_forest``: IsolationForests trained on the normal objects only, one per
+  n_subsamples value (N_SUBSAMPLES), pickled to <output_dir>/<opsim>/forests/nsub<N>.pkl.
+  ranks has an ``n_subsamples`` column, scores a ``score_nsub<N>`` column per forest. NaN are
+  filled with the feature's median over the normals, so that a missing value never makes an
+  object anomalous (coniferest would score NaN rows as more anomalous).
+- active anomaly detection (AADForest) is in crazy_u.aad.
+
+Metrics (rank_metrics), from the ranks of a class's objects among all normals plus that class:
+the recall at normal budgets, the share of the class scoring above the ceil(f * n_normal) most
+anomalous-looking normals, for f in NORMAL_FRACTIONS (the paper's is f = 0.1%); the share of
+the class among the k top-ranked objects (TOP_K); and log10 of the 1-based ranks of the class's
+1st, 5th and 10th object. Classifier probabilities tie a lot: there, normals tied with an
+anomaly count half (tied_anomaly_ranks).
+
+Uncertainties: ``run_bootstrap`` resamples the scored objects (the normals and each class
+separately, with replacement), recomputes the metrics of every score column, and writes
 <output_dir>/<opsim>/bootstrap.parquet.
 
-Features: crazy_u.features.feature_names() without absolute-time features (Bazin reference
-times, which only say when the object happened). No transformations; NaN (features that
-cannot be computed, e.g. u-band fits of objects without u detections) are filled with the
-feature's median over the normal objects, so that missing values never make an object
-anomalous (coniferest accepts NaN, but NaN rows then score as more anomalous).
+Features: detection_features(), all of crazy_u.features.feature_names() but the Bazin
+reference times, which only say when an object happened.
 """
 
 import json
@@ -156,6 +163,43 @@ def rank_metrics(ranks, n_normal):
     }
 
 
+def list_opsims(features_dir, opsims=None):
+    """opsims if given, else every OpSim directory in features_dir."""
+    return opsims or sorted(p.name for p in Path(features_dir).iterdir() if p.is_dir())
+
+
+def _metric_row(setting, anomaly_class, ranks, n_normal):
+    """One row of ranks.parquet: the method setting (a dict), the class, the sizes, rank_metrics."""
+    return {**setting, "anomaly_class": anomaly_class, "n_normal": n_normal, "n_anomalies": len(ranks),
+            **rank_metrics(ranks, n_normal)}
+
+
+def _run_per_opsim(features_dir, output_dir, opsims, settings, *, ties, overwrite, evaluate):
+    """The loop the detection methods share.
+
+    For each OpSim, unless both result files exist (or overwrite): load the features of all its
+    seeds, call evaluate(frame, opsim_output_dir), which returns (score columns, a dict of
+    arrays aligned with frame; metric rows), and write scores.parquet and ranks.parquet with
+    settings, the OpSim and its seeds in the metadata. ties ("none" or "half") goes into the
+    scores' metadata, for the bootstrap. Returns the ranks paths.
+    """
+    features_dir, output_dir = Path(features_dir), Path(output_dir)
+    paths = []
+    for opsim in list_opsims(features_dir, opsims):
+        path = output_dir / opsim / "ranks.parquet"
+        paths.append(path)
+        if path.exists() and path.with_name("scores.parquet").exists() and not overwrite:
+            logger.info(f"{path} exists, skipping")
+            continue
+        frame = load_opsim_features(features_dir, opsim)
+        columns, rows = evaluate(frame, path.parent)
+        scores = pd.concat([frame[list(SCORE_ID_COLUMNS)], pd.DataFrame(columns, index=frame.index)], axis=1)
+        metadata = {**settings, "opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
+        _write_parquet(path.with_name("scores.parquet"), scores, {**metadata, "ties": ties})
+        _write_parquet(path, pd.DataFrame(rows), metadata)
+    return paths
+
+
 def _load_or_train(path, x_normal, fill, **kwargs):
     import pickle
 
@@ -180,8 +224,6 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=
     objects, evaluated on each anomaly class; one result file per OpSim."""
     from crazy_u.manifest import code_hash, environment
 
-    features_dir, output_dir = Path(features_dir), Path(output_dir)
-    opsims = opsims or sorted(p.name for p in features_dir.iterdir() if p.is_dir())
     settings = {
         "method": "IsolationForest trained on normal classes",
         "n_subsamples": list(n_subsamples),
@@ -192,45 +234,26 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=
         "code_hash": code_hash(DETECT_MODULES),
         **environment(("coniferest", "numpy")),
     }
-    paths = []
-    for opsim in opsims:
-        path = output_dir / opsim / "ranks.parquet"
-        paths.append(path)
-        if path.exists() and path.with_name("scores.parquet").exists() and not overwrite:
-            logger.info(f"{path} exists, skipping")
-            continue
-        frame = load_opsim_features(features_dir, opsim)
-        features = detection_features()
+
+    def evaluate(frame, opsim_dir):
         normal = ~frame["is_uv_anomaly"].to_numpy()
-        x = frame[features].to_numpy(dtype=np.float32)
+        x = frame[settings["features"]].to_numpy(dtype=np.float32)
         fill = nan_fill_values(x[normal])
-        classes = anomaly_classes(frame)
         model_column = frame["model"].to_numpy()
-        scores = frame[list(SCORE_ID_COLUMNS)].copy()
-        rows = []
+        columns, rows = {}, []
         for n_sub in n_subsamples:
-            model = _load_or_train(
-                output_dir / opsim / "forests" / f"nsub{n_sub}.pkl", x[normal], fill,
-                n_trees=n_trees, n_subsamples=n_sub, random_seed=random_seed, n_jobs=n_jobs,
-            )
-            object_scores = score(model, x)
-            scores[f"score_nsub{n_sub}"] = object_scores
+            model = _load_or_train(opsim_dir / "forests" / f"nsub{n_sub}.pkl", x[normal], fill,
+                                   n_trees=n_trees, n_subsamples=n_sub, random_seed=random_seed, n_jobs=n_jobs)
+            object_scores = columns[f"score_nsub{n_sub}"] = score(model, x)
             normal_scores = np.sort(object_scores[normal])
-            for anomaly_class in classes:
+            for anomaly_class in anomaly_classes(frame):
                 ranks = anomaly_ranks(normal_scores, object_scores[model_column == anomaly_class])
-                rows.append({
-                    "n_subsamples": n_sub,
-                    "anomaly_class": anomaly_class,
-                    "n_normal": len(normal_scores),
-                    "n_anomalies": len(ranks),
-                    **rank_metrics(ranks, len(normal_scores)),
-                })
-            logger.info(f"{opsim}: n_subsamples={n_sub} done")
-        seeds = sorted(frame["seed"].unique().tolist())
-        metadata = {**settings, "opsim": opsim, "seeds": seeds}
-        _write_parquet(path.with_name("scores.parquet"), scores, {**metadata, "ties": "none"})
-        _write_parquet(path, pd.DataFrame(rows), metadata)
-    return paths
+                rows.append(_metric_row({"n_subsamples": n_sub}, anomaly_class, ranks, len(normal_scores)))
+            logger.info(f"{opsim_dir.name}: n_subsamples={n_sub} done")
+        return columns, rows
+
+    return _run_per_opsim(features_dir, output_dir, opsims, settings, ties="none", overwrite=overwrite,
+                          evaluate=evaluate)
 
 
 def _write_parquet(path, frame, settings):
@@ -270,8 +293,6 @@ def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=N
     from crazy_u.manifest import code_hash, environment
 
     params = {**LIGHTGBM_PARAMS, **(params or {})}
-    features_dir, output_dir = Path(features_dir), Path(output_dir)
-    opsims = opsims or sorted(p.name for p in features_dir.iterdir() if p.is_dir())
     settings = {
         "method": "LightGBM classifier, normal vs one anomaly class",
         "params": params,
@@ -283,48 +304,29 @@ def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=N
         "code_hash": code_hash(DETECT_MODULES),
         **environment(("lightgbm", "scikit-learn", "numpy")),
     }
-    paths = []
-    for opsim in opsims:
-        path = output_dir / opsim / "ranks.parquet"
-        paths.append(path)
-        if path.exists() and path.with_name("scores.parquet").exists() and not overwrite:
-            logger.info(f"{path} exists, skipping")
-            continue
-        frame = load_opsim_features(features_dir, opsim)
-        scores = frame[list(SCORE_ID_COLUMNS)].copy()
-        rows = []
-        features = detection_features()
-        columns = {}
+
+    def evaluate(frame, opsim_dir):
+        columns, rows = {}, []
         for anomaly_class in anomaly_classes(frame):
+            # The normals and this class only; the other classes' objects get NaN scores.
             selected = (~frame["is_uv_anomaly"] | (frame["model"] == anomaly_class)).to_numpy()
             data = frame[selected]
-            x = data[features].to_numpy(dtype=np.float32)
+            x = data[settings["features"]].to_numpy(dtype=np.float32)
             y = (data["model"] == anomaly_class).to_numpy()
             for repeat in range(n_repeats):
-                state = random_state + repeat
-                probability = _out_of_fold_probability(x, y, params, n_folds, state, n_jobs)
+                probability = _out_of_fold_probability(x, y, params, n_folds, random_state + repeat, n_jobs)
                 # Most anomalous first: score = -probability, as for the IsolationForest.
                 ranks = tied_anomaly_ranks(np.sort(-probability[~y]), -probability[y])
-                # The normals are scored by each class's models: one column per repeat and class.
-                column = np.full(len(frame), np.nan)
+                column = columns[f"score_r{repeat}_{anomaly_class}"] = np.full(len(frame), np.nan)
                 column[selected] = -probability
-                columns[f"score_r{repeat}_{anomaly_class}"] = column
-                rows.append({
-                    "repeat": repeat,
-                    "anomaly_class": anomaly_class,
-                    "n_normal": int((~y).sum()),
-                    "n_anomalies": len(ranks),
-                    **rank_metrics(ranks, int((~y).sum())),
-                })
-                logger.info(f"{opsim} / {anomaly_class} / repeat {repeat}: recall at 0.1% of normals "
+                rows.append(_metric_row({"repeat": repeat}, anomaly_class, ranks, int((~y).sum())))
+                logger.info(f"{opsim_dir.name} / {anomaly_class} / repeat {repeat}: recall at 0.1% of normals "
                             f"{rows[-1][recall_metric(1e-3)]:.3f}, rank of the 10th anomaly "
                             f"{rows[-1]['log10_rank_top10']:.2f} (log10) of {len(y)}")
-        scores = pd.concat([scores, pd.DataFrame(columns, index=scores.index)], axis=1)
-        seeds = sorted(frame["seed"].unique().tolist())
-        metadata = {**settings, "opsim": opsim, "seeds": seeds}
-        _write_parquet(path.with_name("scores.parquet"), scores, {**metadata, "ties": "half"})
-        _write_parquet(path, pd.DataFrame(rows), metadata)
-    return paths
+        return columns, rows
+
+    return _run_per_opsim(features_dir, output_dir, opsims, settings, ties="half", overwrite=overwrite,
+                          evaluate=evaluate)
 
 
 def _out_of_fold_probability(x, y, params, n_folds, random_state, n_jobs):

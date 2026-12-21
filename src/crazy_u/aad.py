@@ -34,14 +34,15 @@ import logging
 import pickle
 import time
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from crazy_u.detect import (
-    SCORE_ID_COLUMNS, TOP_K, _fill_nan, _write_parquet, anomaly_classes, detection_features, load_opsim_features,
-    nan_fill_values, top_metric,
+    SCORE_ID_COLUMNS, TOP_K, _fill_nan, _write_parquet, anomaly_classes, detection_features, list_opsims,
+    load_opsim_features, nan_fill_values, top_metric,
 )
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,17 @@ def _experiment(model, normal_leaves, x_normal, anomaly_leaves, x_anomaly, known
                 f"forest only {found_no_feedback[:100].sum()} / {found_no_feedback[:1000].sum()}")
 
 
+@dataclass
+class Experiment:
+    """One anomaly class and one repeat; chosen and known are row indices of the OpSim's frame."""
+
+    anomaly_class: str
+    repeat: int
+    chosen: np.ndarray  # the class's objects in the pool
+    known: np.ndarray  # the class's objects labelled anomalies in advance, outside the pool
+    path: Path  # .npz written when the experiment finishes
+
+
 def run_aad(features_dir, output_dir, opsims=None, *, contamination=CONTAMINATION, n_queries=N_QUERIES,
             n_repeats=N_REPEATS, n_known=0, classes=None, n_trees=100, n_subsamples=256, prior_influence=1.0, random_seed=0,
             n_jobs=-1, overwrite=False):
@@ -162,13 +174,10 @@ def run_aad(features_dir, output_dir, opsims=None, *, contamination=CONTAMINATIO
     Each repeat has its own forest (seeded with random_seed and the repeat), shared by all
     classes, its own anomaly subsample and its own n_known anomalies known in advance. classes
     restricts the anomaly classes (default: all)."""
-    from joblib import Parallel, delayed
-
     from crazy_u.detect import DETECT_MODULES
     from crazy_u.manifest import code_hash, environment
 
     features_dir, output_dir = Path(features_dir), Path(output_dir)
-    opsims = opsims or sorted(p.name for p in features_dir.iterdir() if p.is_dir())
     settings = {
         "method": "AADForest trained on normal classes, simulated expert on normals + one anomaly class",
         "contamination": contamination, "n_queries": n_queries, "n_repeats": n_repeats, "n_trees": n_trees,
@@ -178,76 +187,101 @@ def run_aad(features_dir, output_dir, opsims=None, *, contamination=CONTAMINATIO
         "code_hash": code_hash((*DETECT_MODULES, "aad")), **environment(("coniferest", "numpy")),
     }
     paths = []
-    for opsim in opsims:
+    for opsim in list_opsims(features_dir, opsims):
         path = output_dir / opsim / "results.parquet"
         paths.append(path)
         if path.exists() and not overwrite:
             logger.info(f"{path} exists, skipping")
             continue
         frame = load_opsim_features(features_dir, opsim)
-        normal = ~frame["is_uv_anomaly"].to_numpy()
+        normal_index = np.flatnonzero(~frame["is_uv_anomaly"].to_numpy())
         x = frame[detection_features()].to_numpy(dtype=np.float32)
-        fill = nan_fill_values(x[normal])
+        fill = nan_fill_values(x[normal_index])
         x = _fill_nan(x, fill)
-        normal_index = np.flatnonzero(normal)
-        x_normal = x[normal_index]
-        models, normal_leaves = [], []
-        for repeat in range(n_repeats):
-            seed = int(np.random.SeedSequence([random_seed, repeat]).generate_state(1)[0])
-            models.append(_load_or_train_aad(output_dir / opsim / "forests" / f"repeat{repeat}.pkl", x_normal, fill,
-                                             n_trees=n_trees, n_subsamples=n_subsamples,
-                                             prior_influence=prior_influence, random_seed=seed))
-            normal_leaves.append(leaf_indices(models[-1]["forest"], x_normal))
-        n_anomalies = int(np.ceil(contamination * len(normal_index)))
-        model_column = frame["model"].to_numpy()
-        tasks = []
-        for anomaly_class in anomaly_classes(frame):
-            if classes is not None and anomaly_class not in classes:
-                continue
-            members = np.flatnonzero(model_column == anomaly_class)
-            for repeat in range(n_repeats):
-                rng = np.random.default_rng([random_seed, zlib.crc32(opsim.encode()),
-                                             zlib.crc32(anomaly_class.encode()), repeat])
-                chosen = np.sort(rng.choice(members, size=min(n_anomalies, len(members)), replace=False))
-                outside = np.setdiff1d(members, chosen)
-                known = np.sort(rng.choice(outside, size=min(n_known, len(outside)), replace=False))
-                tasks.append((anomaly_class, repeat, chosen, known))
-        # One file per experiment, written when it finishes: a stopped run resumes where it was.
-        experiments_dir = output_dir / opsim / "experiments"
-        if overwrite and experiments_dir.exists():
-            for old in experiments_dir.glob("*.npz"):
-                old.unlink()
-        experiments_dir.mkdir(parents=True, exist_ok=True)
-        files = [experiments_dir / f"{anomaly_class}_repeat{repeat}.npz" for anomaly_class, repeat, *_ in tasks]
-        todo = [(task, file) for task, file in zip(tasks, files) if not file.exists()]
-        logger.info(f"{opsim}: {len(tasks)} experiments ({len(tasks) - len(todo)} already done), "
-                    f"{len(normal_index)} normals + {n_anomalies} anomalies, {n_known} known anomalies, "
-                    f"{n_queries} queries each")
-        Parallel(n_jobs=n_jobs, backend="loky", verbose=10)(
-            delayed(_experiment)(models[repeat], normal_leaves[repeat], x_normal,
-                                 leaf_indices(models[repeat]["forest"], x[chosen]), x[chosen], x[known], n_queries,
-                                 f"{opsim} / {anomaly_class} / repeat {repeat}", file)
-            for (anomaly_class, repeat, chosen, known), file in todo)
-        rows, queries = [], []
-        ids = frame[list(SCORE_ID_COLUMNS)]
-        for (anomaly_class, repeat, chosen, known), file in zip(tasks, files):
-            saved = np.load(file)
-            queried, found = saved["queried"], saved["found"]
-            pool_index = np.concatenate([normal_index, chosen])
-            base = {"anomaly_class": anomaly_class, "repeat": repeat, "n_normal": len(normal_index),
-                    "n_anomalies": len(chosen)}
-            base["n_known"] = len(known)
-            # ranking: "forest" (no labels), "examples" (known anomalies only), "active" (the queries)
-            for ranking, hits in (("forest", saved["found_no_feedback"]), ("examples", saved["found_examples"]),
-                                  ("active", found)):
-                rows.append({**base, "ranking": ranking, **{top_metric(k): hits[:k].sum() / k for k in TOP_K}})
-            q = ids.iloc[pool_index[queried]].reset_index(drop=True)
-            queries.append(q.assign(anomaly_class=anomaly_class, repeat=repeat, step=np.arange(1, len(q) + 1),
-                                    is_anomaly=found))
+        forests = [
+            _load_or_train_aad(path.parent / "forests" / f"repeat{repeat}.pkl", x[normal_index], fill,
+                               n_trees=n_trees, n_subsamples=n_subsamples, prior_influence=prior_influence,
+                               random_seed=int(np.random.SeedSequence([random_seed, repeat]).generate_state(1)[0]))
+            for repeat in range(n_repeats)
+        ]
+        experiments = _draw_experiments(
+            frame, opsim, path.parent / "experiments", classes=classes, n_repeats=n_repeats,
+            n_anomalies=int(np.ceil(contamination * len(normal_index))), n_known=n_known, random_seed=random_seed)
+        _run_experiments(opsim, forests, x, normal_index, experiments, n_queries=n_queries, n_jobs=n_jobs,
+                         overwrite=overwrite)
+        rows, queries = _collect_results(frame, normal_index, experiments)
         metadata = {**settings, "opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
-        _write_parquet(path.with_name("queries.parquet"), pd.concat(queries, ignore_index=True), metadata)
+        _write_parquet(path.with_name("queries.parquet"), queries, metadata)
         _write_parquet(path, pd.DataFrame(rows), metadata)
     return paths
+
+
+def _draw_experiments(frame, opsim, experiments_dir, *, classes, n_repeats, n_anomalies, n_known, random_seed):
+    """The experiments of one OpSim: for each anomaly class (or those in classes) and repeat, the
+    class's objects in the pool (n_anomalies at most) and the known ones (n_known at most, from
+    the rest), drawn from a generator seeded with the seed, the OpSim, the class and the repeat."""
+    model_column = frame["model"].to_numpy()
+    experiments = []
+    for anomaly_class in anomaly_classes(frame):
+        if classes is not None and anomaly_class not in classes:
+            continue
+        members = np.flatnonzero(model_column == anomaly_class)
+        for repeat in range(n_repeats):
+            rng = np.random.default_rng([random_seed, zlib.crc32(opsim.encode()),
+                                         zlib.crc32(anomaly_class.encode()), repeat])
+            chosen = np.sort(rng.choice(members, size=min(n_anomalies, len(members)), replace=False))
+            outside = np.setdiff1d(members, chosen)
+            known = np.sort(rng.choice(outside, size=min(n_known, len(outside)), replace=False))
+            experiments.append(Experiment(anomaly_class, repeat, chosen, known,
+                                          experiments_dir / f"{anomaly_class}_repeat{repeat}.npz"))
+    return experiments
+
+
+def _run_experiments(opsim, forests, x, normal_index, experiments, *, n_queries, n_jobs, overwrite):
+    """Run the experiments whose file does not exist yet, in parallel (one file each, written
+    when it finishes: a stopped run resumes where it was; overwrite deletes the old files)."""
+    from joblib import Parallel, delayed
+
+    if not experiments:
+        return
+    experiments_dir = experiments[0].path.parent
+    if overwrite and experiments_dir.exists():
+        for old in experiments_dir.glob("*.npz"):
+            old.unlink()
+    experiments_dir.mkdir(parents=True, exist_ok=True)
+    todo = [e for e in experiments if not e.path.exists()]
+    logger.info(f"{opsim}: {len(experiments)} experiments ({len(experiments) - len(todo)} already done), "
+                f"{len(normal_index)} normals + {len(experiments[0].chosen)} anomalies, "
+                f"{len(experiments[0].known)} known anomalies, {n_queries} queries each")
+    x_normal = x[normal_index]
+    normal_leaves = {repeat: leaf_indices(forests[repeat]["forest"], x_normal) for repeat in {e.repeat for e in todo}}
+    Parallel(n_jobs=n_jobs, backend="loky", verbose=10)(
+        delayed(_experiment)(forests[e.repeat], normal_leaves[e.repeat], x_normal,
+                             leaf_indices(forests[e.repeat]["forest"], x[e.chosen]), x[e.chosen], x[e.known],
+                             n_queries, f"{opsim} / {e.anomaly_class} / repeat {e.repeat}", e.path)
+        for e in todo)
+
+
+def _collect_results(frame, normal_index, experiments):
+    """(results rows, queries frame) of the finished experiments, from their files.
+
+    Three rankings per experiment: "forest" (no labels), "examples" (the known anomalies only)
+    and "active" (the expert's queries)."""
+    rows, queries = [], []
+    ids = frame[list(SCORE_ID_COLUMNS)]
+    for e in experiments:
+        saved = np.load(e.path)
+        queried, found = saved["queried"], saved["found"]
+        base = {"anomaly_class": e.anomaly_class, "repeat": e.repeat, "n_normal": len(normal_index),
+                "n_anomalies": len(e.chosen), "n_known": len(e.known)}
+        for ranking, hits in (("forest", saved["found_no_feedback"]), ("examples", saved["found_examples"]),
+                              ("active", found)):
+            rows.append({**base, "ranking": ranking, **{top_metric(k): hits[:k].sum() / k for k in TOP_K}})
+        pool_index = np.concatenate([normal_index, e.chosen])
+        q = ids.iloc[pool_index[queried]].reset_index(drop=True)
+        queries.append(q.assign(anomaly_class=e.anomaly_class, repeat=e.repeat, step=np.arange(1, len(q) + 1),
+                                is_anomaly=found))
+    return rows, pd.concat(queries, ignore_index=True)
 
 
 def _load_or_train_aad(path, x_normal, fill, **kwargs):

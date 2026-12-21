@@ -4,11 +4,14 @@
     crazy-u-sim run configs/uonly.toml        # simulate; re-running skips finished chunks
     crazy-u-sim status configs/uonly.toml --watch 10   # progress of a run, from any terminal
     crazy-u-sim features configs/uonly.toml   # light-curve features of the finished chunks
-    crazy-u-sim classifier --features-dir output/uonly/features   # LightGBM, rare vs ordinary
-    crazy-u-sim isoforest --features-dir output/uonly/features    # IsolationForests on ordinary objects
-    crazy-u-sim aadforest --features-dir output/uonly/features    # active anomaly detection
-    crazy-u-sim bootstrap output/detection/lightgbm               # bootstrap replicates of the metrics
-    crazy-u-sim plot-recall output/detection/lightgbm paper/figures/recall.pdf   # the paper figure
+    crazy-u-sim classifier      # LightGBM, rare vs ordinary: output/uonly/detection/lightgbm
+    crazy-u-sim isoforest       # IsolationForests on ordinary objects
+    crazy-u-sim aadforest       # active anomaly detection
+    crazy-u-sim bootstrap output/uonly/detection/lightgbm      # bootstrap replicates of the metrics
+    crazy-u-sim plot-recall output/uonly/detection/lightgbm paper/figures/recall.pdf   # the paper figure
+
+The analysis commands read output/uonly/features and write output/uonly/detection/<method>
+unless --features-dir and --output-dir say otherwise.
     crazy-u-sim list-models
 """
 
@@ -26,6 +29,10 @@ from crazy_u.runner import run_tasks
 from crazy_u.tasks import SIM_MODULES, make_tasks, run_dir
 
 logger = logging.getLogger(__name__)
+
+# Defaults of the analysis commands: the paper run's directories (configs/uonly.toml).
+FEATURES_DIR = "output/uonly/features"
+DETECTION_DIR = "output/uonly/detection"
 
 # Simulation packages whose versions must match to resume a simulation output directory.
 SIM_PACKAGES = ("lightcurvelynx", "redback", "sncosmo")
@@ -71,20 +78,32 @@ def chunk_sizes(config):
     return {"default": default, **sizes}
 
 
-def _tasks(config):
+def run_settings(config):
+    """The settings of a simulation run, defaults filled in: the tasks are built from them, and
+    the run manifest records them."""
     run = config.get("run", {})
-    counts = resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION))
-    tasks = make_tasks(
-        counts,
+    return {
+        "seed": run.get("seed", 0),
+        "chunk_size": chunk_sizes(config),
+        "counts": resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION)),
+        "noise": run.get("noise", "poisson"),
+        "pair_twins": run.get("pair_twins", False),
+    }
+
+
+def simulation_tasks(config, settings):
+    """Every chunk of the run, as tasks (run and status use the same list)."""
+    return make_tasks(
+        settings["counts"],
         config["opsims"],
         opsim_dir=config["opsim_dir"],
         output_dir=config["output_dir"],
-        chunk_size=chunk_sizes(config),
-        base_seed=run.get("seed", 0),
-        noise=run.get("noise", "poisson"),
-        pair_twins=run.get("pair_twins", False),
+        chunk_size=settings["chunk_size"],
+        base_seed=settings["seed"],
+        noise=settings["noise"],
+        pair_twins=settings["pair_twins"],
+        simulate_kwargs={name: spec.get("simulate_kwargs", {}) for name, spec in config["models"].items()},
     )
-    return counts, tasks
 
 
 def _bar(done, total, width=30):
@@ -94,10 +113,10 @@ def _bar(done, total, width=30):
 
 def status_report(config):
     """Text report of finished chunks (parquet files on disk) per OpSim and per model."""
-    _, tasks = _tasks(config)
-    done = {task: task.output_path.exists() for task in tasks}
-    seed = config.get("run", {}).get("seed", 0)
-    lines = [f"{config['output_dir']} (seed {seed}): {_bar(sum(done.values()), len(tasks))}", "", "by OpSim:"]
+    settings = run_settings(config)
+    done = {task: task.output_path.exists() for task in simulation_tasks(config, settings)}
+    seed = settings["seed"]
+    lines = [f"{config['output_dir']} (seed {seed}): {_bar(sum(done.values()), len(done))}", "", "by OpSim:"]
     width = max(len(name) for name in config["opsims"] + list(config["models"]))
     for opsim in config["opsims"]:
         sub = [ok for task, ok in done.items() if task.opsim == opsim]
@@ -136,14 +155,10 @@ def _single_thread_jax():
 def cmd_run(config, args):
     _single_thread_jax()
     run = config.get("run", {})
-    counts = resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION))
+    settings = run_settings(config)
     manifest = {
         "code_hash": code_hash(SIM_MODULES),
-        "seed": run.get("seed", 0),
-        "chunk_size": chunk_sizes(config),
-        "counts": counts,
-        "noise": run.get("noise", "poisson"),
-        "pair_twins": run.get("pair_twins", False),
+        **settings,
         **environment((*SIM_PACKAGES, "numpy", "scipy", "astropy")),
     }
     for opsim in config["opsims"]:
@@ -153,21 +168,9 @@ def cmd_run(config, args):
             keys=("code_hash", "seed", "chunk_size", "noise", "pair_twins", *SIM_PACKAGES),
             force=args.overwrite or args.force_resume,
         )
-    for name, n in counts.items():
+    for name, n in settings["counts"].items():
         logger.info(f"{name}: {n} objects per OpSim")
-    tasks = make_tasks(
-        counts,
-        config["opsims"],
-        opsim_dir=config["opsim_dir"],
-        output_dir=config["output_dir"],
-        chunk_size=manifest["chunk_size"],
-        base_seed=manifest["seed"],
-        noise=manifest["noise"],
-        pair_twins=manifest["pair_twins"],
-        simulate_kwargs={
-            name: spec.get("simulate_kwargs", {}) for name, spec in config["models"].items()
-        },
-    )
+    tasks = simulation_tasks(config, settings)
     logger.info(f"{len(tasks)} tasks")
     done, failed = run_tasks(tasks, backend=run.get("backend", "loky"), n_jobs=run.get("n_jobs", 1),
                              overwrite=args.overwrite)
@@ -223,11 +226,11 @@ def cmd_features(config, args):
 
 
 def cmd_isoforest(args):
-    from crazy_u.detect import run_isolation_forest
+    from crazy_u.detect import N_SUBSAMPLES, run_isolation_forest
 
     run_isolation_forest(
         args.features_dir, args.output_dir, args.opsims,
-        n_subsamples=args.n_subsamples, n_trees=args.n_trees, random_seed=args.seed,
+        n_subsamples=args.n_subsamples or N_SUBSAMPLES, n_trees=args.n_trees, random_seed=args.seed,
         n_jobs=args.n_jobs, overwrite=args.overwrite,
     )
     return 0
@@ -283,18 +286,18 @@ def main(argv=None):
     p.add_argument("config")
     p.add_argument("--overwrite", action="store_true", help="recompute existing feature files")
     p = sub.add_parser("isoforest", help="IsolationForests trained on normal classes, ranks of each anomaly class")
-    p.add_argument("--features-dir", default="output/features")
-    p.add_argument("--output-dir", default="output/detection/isoforest")
+    p.add_argument("--features-dir", default=FEATURES_DIR)
+    p.add_argument("--output-dir", default=f"{DETECTION_DIR}/isoforest")
     p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
     p.add_argument("--n-trees", type=int, default=5000)
-    p.add_argument("--n-subsamples", type=int, nargs="+", default=[64, 256, 1024, 4096, 1 << 14, 1 << 16],
-                   help="one forest per value")
+    p.add_argument("--n-subsamples", type=int, nargs="+",
+                   help="one forest per value (default: detect.N_SUBSAMPLES, 64 to 65536)")
     p.add_argument("--seed", type=int, default=0, help="random seed of the forests")
     p.add_argument("--n-jobs", type=int, default=-1)
     p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("aadforest", help="AADForest trained on normal classes, simulated expert per anomaly class")
-    p.add_argument("--features-dir", default="output/features")
-    p.add_argument("--output-dir", default="output/detection/aadforest")
+    p.add_argument("--features-dir", default=FEATURES_DIR)
+    p.add_argument("--output-dir", default=f"{DETECTION_DIR}/aadforest")
     p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
     p.add_argument("--contamination", type=float, default=1e-3, help="anomalies in the pool per normal object")
     p.add_argument("--n-queries", type=int, default=1000)
@@ -308,8 +311,8 @@ def main(argv=None):
     p.add_argument("--n-jobs", type=int, default=-1, help="parallel experiments")
     p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("classifier", help="supervised: a LightGBM classifier, normal vs each anomaly class")
-    p.add_argument("--features-dir", default="output/features")
-    p.add_argument("--output-dir", default="output/detection/lightgbm")
+    p.add_argument("--features-dir", default=FEATURES_DIR)
+    p.add_argument("--output-dir", default=f"{DETECTION_DIR}/lightgbm")
     p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--n-repeats", type=int, default=5,
