@@ -90,6 +90,6 @@ def check_manifest(output_dir, manifest, keys, force=False):
                 "to keep the finished chunks anyway."
             )
         if "counts" in manifest:
-            manifest = {**manifest, "counts": {**old.get("counts", {}), **manifest["counts"]}}
+            manifest = manifest | {"counts": old.get("counts", {}) | manifest["counts"]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

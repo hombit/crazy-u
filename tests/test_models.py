@@ -48,7 +48,7 @@ def test_redback_peak_abs_mag(passbands, source, priors, mag_range):
     z = 0.02
     model = RedbackWrapperModel(
         source,
-        parameters={**_mid_prior(priors), "redshift": z},
+        parameters=_mid_prior(priors) | {"redshift": z},
         t0=0.0,
         ra=0.0,
         dec=0.0,

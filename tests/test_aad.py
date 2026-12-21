@@ -34,7 +34,7 @@ def test_forest_file_round_trip(tmp_path):
     loaded = _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), **kwargs)  # from the file
     np.testing.assert_array_equal(loaded["forest"].score_samples(x), model["forest"].score_samples(x))
     with pytest.raises(SystemExit, match="n_trees"):  # a stored forest with other settings
-        _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), **{**kwargs, "n_trees": 11})
+        _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), **(kwargs | {"n_trees": 11}))
     # Retraining (overwrite) with the same settings gives the same forest.
     retrained = _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), overwrite=True, **kwargs)
     np.testing.assert_array_equal(retrained["forest"].score_samples(x), model["forest"].score_samples(x))

@@ -229,7 +229,7 @@ def _redback(survey, *, source, rate_class, label, priors=None, t0_before=0.0, n
     the position node's label."""
 
     radec = _radec(survey, f"{label}_radec")
-    parameters = {**_priors(priors or source), "redshift": redshift_sampler(rate_class)}
+    parameters = _priors(priors or source) | {"redshift": redshift_sampler(rate_class)}
     model = RedbackWrapperModel(
         source,
         parameters=parameters,

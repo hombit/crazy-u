@@ -187,13 +187,14 @@ def rank_metrics(ranks, n_normal):
     ranks = np.asarray(ranks, dtype=float)
     n = len(ranks)
     normals_above = ranks - np.arange(1, n + 1)
-    return {
+    log_ranks = {
         "log10_rank_top1": np.log10(ranks[0]),
         "log10_rank_top5": np.log10(ranks[4]) if n >= 5 else np.nan,
         "log10_rank_top10": np.log10(ranks[9]) if n >= 10 else np.nan,
-        **{recall_metric(f): float(np.mean(normals_above < normal_budget(f, n_normal))) for f in NORMAL_FRACTIONS},
-        **{top_metric(k): float(np.sum(ranks <= k)) / k for k in TOP_K},
     }
+    recalls = {recall_metric(f): float(np.mean(normals_above < normal_budget(f, n_normal))) for f in NORMAL_FRACTIONS}
+    top_shares = {top_metric(k): float(np.sum(ranks <= k)) / k for k in TOP_K}
+    return log_ranks | recalls | top_shares
 
 
 # ---------------------------------------------------------------------------------------------
@@ -252,13 +253,8 @@ def load_or_train(path, train, expected, overwrite=False):
 
 def _metric_row(setting, anomaly_class, ranks, n_normal):
     """One row of ranks.parquet: the method setting (a dict), the class, the sizes, rank_metrics."""
-    return {
-        **setting,
-        "anomaly_class": anomaly_class,
-        "n_normal": n_normal,
-        "n_anomalies": len(ranks),
-        **rank_metrics(ranks, n_normal),
-    }
+    sizes = {"anomaly_class": anomaly_class, "n_normal": n_normal, "n_anomalies": len(ranks)}
+    return setting | sizes | rank_metrics(ranks, n_normal)
 
 
 def _run_per_opsim(features_dir, output_dir, opsims, settings, *, ties, overwrite, evaluate):
@@ -281,8 +277,8 @@ def _run_per_opsim(features_dir, output_dir, opsims, settings, *, ties, overwrit
         frame = load_opsim_features(features_dir, opsim)
         columns, rows = evaluate(frame, path.parent)
         scores = pd.concat([frame[list(SCORE_ID_COLUMNS)], pd.DataFrame(columns, index=frame.index)], axis=1)
-        metadata = {**settings, "opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
-        write_parquet(path.with_name("scores.parquet"), scores, {**metadata, "ties": ties})
+        metadata = settings | {"opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
+        write_parquet(path.with_name("scores.parquet"), scores, metadata | {"ties": ties})
         write_parquet(path, pd.DataFrame(rows), metadata)
     return paths
 
@@ -313,7 +309,7 @@ def run_classifier(
     noise. Writes ranks.parquet (a ``repeat`` column) and scores.parquet (a
     ``score_r<repeat>_<class>`` column per repeat and class) per OpSim.
     """
-    params = {**LIGHTGBM_PARAMS, **(params or {})}
+    params = LIGHTGBM_PARAMS | (params or {})
     settings = {
         "method": "LightGBM classifier, normal vs one anomaly class",
         "params": params,
@@ -323,8 +319,7 @@ def run_classifier(
         "features": detection_features(),
         "nan": "native (LightGBM)",
         "code_hash": code_hash(DETECT_MODULES),
-        **environment(("lightgbm", "scikit-learn", "numpy")),
-    }
+    } | environment(("lightgbm", "scikit-learn", "numpy"))
 
     def evaluate(frame, opsim_dir):
         columns, rows = {}, []
@@ -416,8 +411,7 @@ def run_isolation_forest(
         "features": detection_features(),
         "nan": "median of the normal objects",
         "code_hash": code_hash(DETECT_MODULES),
-        **environment(("coniferest", "numpy")),
-    }
+    } | environment(("coniferest", "numpy"))
 
     def evaluate(frame, opsim_dir):
         normal = ~frame["is_uv_anomaly"].to_numpy()
@@ -430,7 +424,7 @@ def run_isolation_forest(
             model = load_or_train(
                 opsim_dir / "forests" / f"nsub{n_sub}.pkl",
                 partial(train_forest, x[normal], fill, n_jobs=n_jobs, **forest_settings),
-                {**forest_settings, "features": settings["features"], "fill": fill},
+                forest_settings | {"features": settings["features"], "fill": fill},
                 overwrite=overwrite,
             )
             object_scores = columns[forest_score_column(n_sub)] = score(model, x)
@@ -539,8 +533,8 @@ def _bootstrap_block(rng, replicates, sorted_normals, anomalies, columns, classe
                         "anomaly_class": anomaly_class,
                         "n_normal": n_normal,
                         "n_anomalies": n,
-                        **rank_metrics(ranks, n_normal),
                     }
+                    | rank_metrics(ranks, n_normal)
                 )
     return rows
 
@@ -563,7 +557,7 @@ def run_bootstrap(output_dir, n_boot=1000, random_seed=0, overwrite=False, n_job
         frame = bootstrap_metrics(
             scores, n_boot=n_boot, random_seed=seed, ties=settings.get("ties", "none"), n_jobs=n_jobs
         )
-        write_parquet(path, frame, {**settings, "n_boot": n_boot, "bootstrap_random_seed": random_seed})
+        write_parquet(path, frame, settings | {"n_boot": n_boot, "bootstrap_random_seed": random_seed})
     return paths
 
 

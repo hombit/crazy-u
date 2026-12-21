@@ -28,7 +28,7 @@ def _lightcurve(rng, peak_flux, bands=BANDS, n_per_band=20, t_peak=30.0):
 
 def _nested(lightcurves):
     """A NestedFrame with one "lightcurve" per row, from lists of observation dicts."""
-    flat = pd.DataFrame([{**obs, "row": i} for i, lc in enumerate(lightcurves) for obs in lc]).set_index("row")
+    flat = pd.DataFrame([obs | {"row": i} for i, lc in enumerate(lightcurves) for obs in lc]).set_index("row")
     return npd.NestedFrame(index=range(len(lightcurves))).join_nested(flat, "lightcurve")
 
 
@@ -82,8 +82,8 @@ def test_chunk_features_drops_invalid_observations(tmp_path):
     rng = np.random.default_rng(2)
     flat = {"u": 100.0, "g": 100.0, "r": 100.0, "i": 100.0, "z": 100.0, "y": 100.0}
     good = _lightcurve(rng, flat)
-    partly_bad = [{**obs, "flux": np.nan, "fluxerr": np.nan} if i % 2 else obs for i, obs in enumerate(good)]
-    all_bad = [{**obs, "flux": np.nan} for obs in good[:5]]
+    partly_bad = [obs | {"flux": np.nan, "fluxerr": np.nan} if i % 2 else obs for i, obs in enumerate(good)]
+    all_bad = [obs | {"flux": np.nan} for obs in good[:5]]
     sim = _nested([good, partly_bad, all_bad])
     sim = sim.assign(object_id=[0, 1, 2], model="m", opsim="o", is_uv_anomaly=False)
     sim_path = tmp_path / "chunk-00000.parquet"

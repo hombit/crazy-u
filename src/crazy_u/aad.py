@@ -237,8 +237,7 @@ def run_aad(
         "features": detection_features(),
         "nan": "median of the normal objects",
         "code_hash": code_hash((*DETECT_MODULES, "aad")),
-        **environment(("coniferest", "numpy")),
-    }
+    } | environment(("coniferest", "numpy"))
     paths = []
     for opsim in list_opsims(features_dir, opsims):
         path = output_dir / opsim / "results.parquet"
@@ -278,7 +277,7 @@ def run_aad(
             opsim, forests, x, normal_index, experiments, n_queries=n_queries, n_jobs=n_jobs, overwrite=overwrite
         )
         rows, queries = _collect_results(frame, normal_index, experiments)
-        metadata = {**settings, "opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
+        metadata = settings | {"opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
         write_parquet(path.with_name("queries.parquet"), queries, metadata)
         write_parquet(path, pd.DataFrame(rows), metadata)
     return paths
@@ -365,7 +364,7 @@ def _collect_results(frame, normal_index, experiments):
             ("examples", saved["found_examples"]),
             ("active", found),
         ):
-            rows.append({**base, "ranking": ranking, **{top_metric(k): hits[:k].sum() / k for k in TOP_K}})
+            rows.append(base | {"ranking": ranking} | {top_metric(k): hits[:k].sum() / k for k in TOP_K})
         pool_index = np.concatenate([normal_index, e.chosen])
         q = ids.iloc[pool_index[queried]].reset_index(drop=True)
         queries.append(
@@ -379,6 +378,6 @@ def _load_or_train_aad(path, x_normal, fill, overwrite=False, **settings):
     return load_or_train(
         path,
         partial(train_aad_forest, x_normal, fill, **settings),
-        {**settings, "features": detection_features(), "fill": fill},
+        settings | {"features": detection_features(), "fill": fill},
         overwrite=overwrite,
     )

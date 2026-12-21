@@ -70,13 +70,13 @@ def test_manifest_blocks_stale_resume(tmp_path):
     base = {"code_hash": "a", "seed": 1, "chunk_size": 10, "counts": {"constant": 20}}
     check_manifest(tmp_path, base, keys)
     # Same settings, plus a new model: allowed, and the manifest keeps both models.
-    check_manifest(tmp_path, {**base, "counts": {"constant": 20, "lfbot": 5}}, keys)
+    check_manifest(tmp_path, base | {"counts": {"constant": 20, "lfbot": 5}}, keys)
     # Changed code or a changed count for an existing model: refused unless forced.
     with pytest.raises(SystemExit, match="code_hash"):
-        check_manifest(tmp_path, {**base, "code_hash": "b"}, keys)
+        check_manifest(tmp_path, base | {"code_hash": "b"}, keys)
     with pytest.raises(SystemExit, match="constant"):
-        check_manifest(tmp_path, {**base, "counts": {"constant": 30}}, keys)
-    check_manifest(tmp_path, {**base, "code_hash": "b"}, keys, force=True)
+        check_manifest(tmp_path, base | {"counts": {"constant": 30}}, keys)
+    check_manifest(tmp_path, base | {"code_hash": "b"}, keys, force=True)
 
 
 def test_sim_code_hash_ignores_other_stages():

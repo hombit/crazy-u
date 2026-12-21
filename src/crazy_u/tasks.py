@@ -137,7 +137,7 @@ def make_tasks(
     # OpSim-major order, so that consecutive tasks reuse the OpSim cached in the worker.
     for opsim in opsims:
         for model, total in models.items():
-            kwargs = {**get_model(model).simulate_kwargs, **simulate_kwargs.get(model, {})}
+            kwargs = get_model(model).simulate_kwargs | simulate_kwargs.get(model, {})
             parent = get_model(model).twin_of if pair_twins else None
             if parent is not None and parent not in models:
                 parent = None

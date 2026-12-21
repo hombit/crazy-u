@@ -149,11 +149,13 @@ def cmd_run(args):
     _single_thread_jax()
     run = config.get("run", {})
     settings = run_settings(config)
-    manifest = {
-        "code_hash": code_hash(SIM_MODULES),
-        **settings,
-        **environment((*SIM_PACKAGES, "numpy", "scipy", "astropy")),
-    }
+    manifest = (
+        {
+            "code_hash": code_hash(SIM_MODULES),
+        }
+        | settings
+        | environment((*SIM_PACKAGES, "numpy", "scipy", "astropy"))
+    )
     for opsim in config["opsims"]:
         check_manifest(
             run_dir(config["output_dir"], opsim, manifest["seed"]),
@@ -239,8 +241,7 @@ def cmd_features(args):
     base = {
         "code_hash": code_hash(FEATURE_MODULES),
         "features": feature_names(),
-        **environment(("light-curve", "nested-pandas", "pyarrow", "numpy")),
-    }
+    } | environment(("light-curve", "nested-pandas", "pyarrow", "numpy"))
     for opsim in config["opsims"]:
         sim_dir = run_dir(config["output_dir"], opsim, seed)
         path = features_dir(config) / opsim / f"seed{seed}.parquet"
@@ -252,8 +253,7 @@ def cmd_features(args):
             logger.info(f"{path} exists, skipping")
             continue
         sim_manifest = sim_dir / "manifest.json"
-        manifest = {
-            **base,
+        manifest = base | {
             "simulation_dir": str(sim_dir),
             "simulation_manifest": json.loads(sim_manifest.read_text()) if sim_manifest.exists() else None,
         }
