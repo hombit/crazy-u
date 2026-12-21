@@ -11,8 +11,7 @@ from crazy_u.features import (
     read_manifest,
     write_run_features,
 )
-from crazy_u.runner import run_tasks
-from crazy_u.tasks import make_tasks, run_dir
+from crazy_u.simulation import make_chunks, run_chunks, run_dir
 
 
 def _lightcurve(rng, peak_flux, bands=BANDS, n_per_band=20, t_peak=30.0):
@@ -40,7 +39,7 @@ def test_extract_features_shapes_colors_and_meta():
     no_bazin_bands = _lightcurve(rng, red, bands=("g", "i"))
     nf = _nested([_lightcurve(rng, blue), _lightcurve(rng, red), no_u, no_bazin_bands])
 
-    features, meta = extract_features(nf)
+    features, meta = extract_features(nf, n_jobs=1)
     names = feature_names()
     assert features.shape == (4, len(names)) and features.dtype == np.float32
     col = {name: features[:, i] for i, name in enumerate(names)}
@@ -59,14 +58,16 @@ def test_extract_features_shapes_colors_and_meta():
 
 def test_run_features_one_file(opsim_dir, tmp_path):
     sim_dir, path = tmp_path / "sim", tmp_path / "features" / "fake_a" / "seed0.parquet"
-    tasks = make_tasks({"constant": 20, "lfbot": 3}, ["fake_a"], opsim_dir=opsim_dir, output_dir=sim_dir, chunk_size=10)
-    run_tasks(tasks, backend="sequential")
+    chunks = make_chunks(
+        {"constant": 20, "lfbot": 3}, ["fake_a"], opsim_dir=opsim_dir, output_dir=sim_dir, chunk_size={"default": 10}
+    )
+    run_chunks(chunks)
 
     write_run_features(run_dir(sim_dir, "fake_a", 0), path, seed=0, manifest={"code_hash": "x"})
     assert read_manifest(path) == {"code_hash": "x"}
     assert pq.ParquetFile(path).metadata.num_row_groups == 2  # one per model
     features = pd.read_parquet(path)
-    sim = pd.concat(pd.read_parquet(task.output_path) for task in tasks)
+    sim = pd.concat(pd.read_parquet(chunk.output_path) for chunk in chunks)
     assert list(features.columns[:5]) == ["seed", "object_id", "model", "opsim", "is_uv_anomaly"]
     assert set(feature_names()) <= set(features.columns)
     # Exactly the observed objects are kept.

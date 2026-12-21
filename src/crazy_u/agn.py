@@ -67,6 +67,8 @@ M_I0_FROM_M_G2 = -0.255 + 0.596
 G_MAX = 24.5  # keep AGN brighter than this in g, about a single LSST visit's depth
 M_G_RANGE = (-30.0, -20.0)  # M_g(z=2); fainter than -20 is outside the QLF fits (Seyfert regime)
 Z_RANGE = (0.1, 3.5)  # above ~3.4 the whole u band is below the Lyman limit
+# Grid steps of population_table: fine compared with the magnitude errors and variability amplitudes.
+DZ, DM = 0.01, 0.05
 
 
 def qlf_pd16(m_g, z):
@@ -148,21 +150,20 @@ def variability(m_g2, z):
 
 
 @lru_cache(maxsize=1)
-def population_table(dz=0.01, dm=0.05):
+def population_table():
     """The (z, M_g) grid with its weights (expected numbers of objects per cell, full sky), baseline
     magnitudes and DRW parameters, restricted to g < G_MAX: a pandas DataFrame for TableSampler.
 
-    TableSampler draws rows with these weights; the grid (dz = 0.01, dM = 0.05 mag) is fine
-    compared with the magnitude errors and the variability amplitudes.
+    TableSampler draws rows with these weights; the grid steps are DZ and DM.
     """
-    z = np.arange(Z_RANGE[0] + dz / 2, Z_RANGE[1], dz)
-    m = np.arange(M_G_RANGE[0] + dm / 2, M_G_RANGE[1], dm)
+    z = np.arange(Z_RANGE[0] + DZ / 2, Z_RANGE[1], DZ)
+    m = np.arange(M_G_RANGE[0] + DM / 2, M_G_RANGE[1], DM)
     offsets = band_offsets(z)
     offsets_g2 = band_offsets(np.array([2.0]))[0, BANDS.index("g")]
     distmod = Planck18.distmod(z).value
     dvdz = Planck18.differential_comoving_volume(z).value * 4 * np.pi  # Mpc^3 per unit z, full sky
     zz, mm = np.meshgrid(z, m, indexing="ij")
-    weight = qlf_pd16(mm, zz) * dvdz[:, None] * dz * dm  # objects per cell, full sky
+    weight = qlf_pd16(mm, zz) * dvdz[:, None] * DZ * DM  # objects per cell, full sky
     mags = mm[..., None] + distmod[:, None, None] + offsets[:, None, :] - offsets_g2  # (z, M, band)
     keep = mags[..., BANDS.index("g")] < G_MAX
     tau, sf = variability(mm[keep], zz[keep])

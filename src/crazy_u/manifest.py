@@ -1,5 +1,5 @@
 """Run manifests: the code hash, settings and package versions behind an output, so that a
-resumed run never mixes outputs made by different code or settings.
+resumed run never mixes outputs made by different code or settings; and atomic file writes.
 
 The simulation writes ``manifest.json`` into each run directory (check_manifest). Features and
 detection results store theirs in the parquet metadata instead.
@@ -7,8 +7,10 @@ detection results store theirs in the parquet metadata instead.
 
 import hashlib
 import json
+import os
 import platform
 import subprocess
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -32,7 +34,7 @@ def code_hash(modules):
 def environment(packages):
     """Versions needed to reproduce a run: Python, the given packages and the git commit."""
     env = {"python": platform.python_version()}
-    for package in ("crazy-u", *packages):
+    for package in ("crazy-u",) + tuple(packages):
         try:
             env[package] = version(package)
         except PackageNotFoundError:
@@ -62,8 +64,8 @@ def check_manifest(output_dir, manifest, keys, force=False):
     output_dir : str or Path
         The stage's output directory; its manifest.json is checked and (re)written.
     manifest : dict
-        The current run's manifest. An optional "counts" dict (model -> objects per OpSim)
-        may gain new models, but the counts of models already there must match.
+        The current run's manifest, with every key and "counts" (model -> objects per OpSim):
+        the run may add models, but the counts of models already there must match.
     keys : iterable of str
         Manifest keys that must match the existing manifest (code hash, seed, versions, ...).
     force : bool
@@ -75,11 +77,11 @@ def check_manifest(output_dir, manifest, keys, force=False):
         problems = [
             f"{key}: {old.get(key)!r} in {path}, now {manifest.get(key)!r}"
             for key in keys
-            if key in manifest and old.get(key) != manifest[key]
+            if old.get(key) != manifest[key]
         ]
         problems += [
             f"{name}: {old['counts'][name]} objects in {path}, now {n}"
-            for name, n in manifest.get("counts", {}).items()
+            for name, n in manifest["counts"].items()
             if name in old.get("counts", {}) and old["counts"][name] != n
         ]
         if problems and not force:
@@ -89,7 +91,17 @@ def check_manifest(output_dir, manifest, keys, force=False):
                 + "\nUse a new output directory, --overwrite to redo everything, or --force-resume "
                 "to keep the finished chunks anyway."
             )
-        if "counts" in manifest:
-            manifest = manifest | {"counts": old.get("counts", {}) | manifest["counts"]}
+        manifest = manifest | {"counts": old.get("counts", {}) | manifest["counts"]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+@contextmanager
+def atomic_path(path):
+    """A temporary path next to path, renamed to path when the block succeeds: a stopped run
+    never leaves a partial file that a resumed run would take for a finished one."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp{path.suffix}")
+    yield tmp
+    tmp.rename(path)

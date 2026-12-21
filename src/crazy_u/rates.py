@@ -42,40 +42,32 @@ class RateSpec:
     rate0: float  # events Mpc^-3 yr^-1 at z = 0 (rest frame)
     evolution: Callable
     zmax: float
-    zmin: float = 0.001
-    reference: str = ""
 
 
-# rate0 and reference are approximate literature values, kept for reference only: rate0 does not
-# change the normalised redshift distributions. The values have not been checked against the papers.
+ZMIN = 0.001
+# rate0 values are approximate literature values, kept for reference only: rate0 does not change
+# the normalised redshift distributions. They have not been checked against the papers.
 _CCSN = 1.01e-4  # Perley et al. 2020
 
 RATES = {
-    "sn_ia": RateSpec(2.35e-5, power_law_1p5, 0.3, reference="Perley+2020"),
-    "sn_ii": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.15, reference="0.7 x CCSN, Perley+2020"),
+    "sn_ia": RateSpec(2.35e-5, power_law_1p5, 0.3),  # Perley+2020
+    "sn_ii": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.15),  # 0.7 x CCSN, Perley+2020
     # Failed SNe (unnovae, twin of sn_ii): only the redshift shape matters. Peak M ~ -10.5 to -12
     # reaches u ~ 23.5 only to z ~ 0.02-0.03; with sn_ii's zmax = 0.15 they are all undetectable.
-    "unnova": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.03, reference="as sn_ii, zmax for M ~ -11"),
-    "lfbot": RateSpec(1e-3 * _CCSN, madau_dickinson_sfr, 0.4, reference="<~0.1% of CCSN, Ho+2023"),
-    "tde": RateSpec(3.2e-7, constant, 0.6, reference="Yao+2023"),
-    "slsn": RateSpec(3.5e-8, madau_dickinson_sfr, 1.0, reference="Frohmaier+2021"),
+    "unnova": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.03),  # as sn_ii, zmax for M ~ -11
+    "lfbot": RateSpec(1e-3 * _CCSN, madau_dickinson_sfr, 0.4),  # <~0.1% of CCSN, Ho+2023
+    "tde": RateSpec(3.2e-7, constant, 0.6),  # Yao+2023
+    "slsn": RateSpec(3.5e-8, madau_dickinson_sfr, 1.0),  # Frohmaier+2021
 }
-
-# Default fraction of the parent's count for a twin without its own count.
-TWIN_FRACTION = 0.01
-
-
-def _grid(spec, n=2000):
-    z = np.linspace(spec.zmin, spec.zmax, n)
-    dvdz = Planck18.differential_comoving_volume(z).value * 4 * np.pi  # Mpc^3 per unit z, full sky
-    integrand = spec.rate0 * spec.evolution(z) / (1 + z) * dvdz  # events yr^-1 per unit z
-    return z, integrand
 
 
 @cache
 def redshift_pdf(rate_class):
     """Normalised redshift PDF of the events of a class, as an (z, pdf) pair of arrays."""
-    z, integrand = _grid(RATES[rate_class])
+    spec = RATES[rate_class]
+    z = np.linspace(ZMIN, spec.zmax, 2000)
+    dvdz = Planck18.differential_comoving_volume(z).value * 4 * np.pi  # Mpc^3 per unit z, full sky
+    integrand = spec.rate0 * spec.evolution(z) / (1 + z) * dvdz  # events yr^-1 per unit z
     return z, integrand / np.trapezoid(integrand, z)
 
 

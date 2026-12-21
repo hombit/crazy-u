@@ -3,12 +3,16 @@
 import numpy as np
 import pytest
 from astropy.cosmology import Planck18
+from lightcurvelynx.astro_utils.passbands import PassbandGroup
+from lightcurvelynx.models.lfbot_model import LFBOTModel
+from lightcurvelynx.models.redback_models import RedbackWrapperModel
+
+from crazy_u.lfbot import _ODE_START_S, FixedLFBOTModel
+from crazy_u.models import PRIORS, get_model
 
 
 @pytest.fixture(scope="module")
 def passbands():
-    from lightcurvelynx.astro_utils.passbands import PassbandGroup
-
     return PassbandGroup.from_preset("LSST")
 
 
@@ -21,8 +25,6 @@ def _peak_abs_mag(model, passbands, band, phases, z):
 
 def _mid_prior(name):
     """PRIORS[name] with every distribution replaced by the middle of its range."""
-    from crazy_u.models import PRIORS
-
     out = {}
     for key, prior in PRIORS[name].items():
         if isinstance(prior, tuple):
@@ -43,8 +45,6 @@ def _mid_prior(name):
     ],
 )
 def test_redback_peak_abs_mag(passbands, source, priors, mag_range):
-    from lightcurvelynx.models.redback_models import RedbackWrapperModel
-
     z = 0.02
     model = RedbackWrapperModel(
         source,
@@ -61,8 +61,6 @@ def test_redback_peak_abs_mag(passbands, source, priors, mag_range):
 
 def test_lfbot_independent_of_first_time(passbands):
     """The LFBOT energy ODE must not restart from zero at the first requested time."""
-    from crazy_u.lfbot import FixedLFBOTModel
-
     model = FixedLFBOTModel(
         t0=0.0, ra=0.0, dec=0.0, redshift=0.05, cosmology=Planck18, WR_mass=20.0, BH_mass=10.0, node_label="s"
     )
@@ -76,9 +74,6 @@ def test_lfbot_independent_of_first_time(passbands):
 
 def test_fast_lfbot_matches_parent_solver():
     """The cached, precomputed ODE solve must reproduce LightCurveLynx's solver (from an early start)."""
-    from lightcurvelynx.models.lfbot_model import LFBOTModel
-
-    from crazy_u.lfbot import _ODE_START_S, FixedLFBOTModel
 
     model = FixedLFBOTModel(t0=0.0, ra=0.0, dec=0.0, redshift=0.2, cosmology=Planck18, node_label="lfbot")
     times = np.sort(np.random.default_rng(0).uniform(0.3, 300, 40)) * 86400
@@ -94,3 +89,8 @@ def test_fast_lfbot_matches_parent_solver():
             # so far below the peak they agree to ~1e-4 relative, depending on the scipy version;
             # relative to the peak, which is what the light curve sees, they agree far better.
             np.testing.assert_allclose(new[keep], ref[keep], rtol=1e-4, atol=1e-6 * ref.max())
+
+
+def test_slsn_is_ordinary():
+    assert not get_model("slsn").is_uv_anomaly
+    assert get_model("slsn_uv").is_uv_anomaly and get_model("slsn_uv").twin_of == "slsn"

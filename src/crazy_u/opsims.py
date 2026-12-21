@@ -122,12 +122,12 @@ def _single_thread_uncleval():
 
 
 @lru_cache(maxsize=1)
-def load_survey(name, opsim_dir, noise="poisson"):
+def load_survey(name, opsim_dir, noise):
     """Load an OpSim as a LightCurveLynx SurveyInfo with the given noise model, caching the
     last one per worker process.
 
-    Only one is kept to bound worker memory; tasks are ordered OpSim-major so consecutive
-    tasks on a worker mostly reuse it.
+    Only one is kept to bound worker memory; chunks are ordered OpSim-major so consecutive
+    chunks on a worker mostly reuse it.
     """
     path = opsim_path(name, opsim_dir)
     if not path.exists():

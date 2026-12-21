@@ -25,7 +25,7 @@ the recall at normal budgets, the share of the class scoring above the ceil(f * 
 anomalous-looking normals, for f in NORMAL_FRACTIONS (the paper's is f = 0.1%); the share of
 the class among the k top-ranked objects (TOP_K); and log10 of the 1-based ranks of the class's
 1st, 5th and 10th object. Classifier probabilities tie a lot: there, normals tied with an
-anomaly count half (tied_anomaly_ranks).
+anomaly count half (anomaly_ranks with ties="half").
 
 Uncertainties: ``run_bootstrap`` resamples the scored objects (the normals and each class
 separately, with replacement), recomputes the metrics of every score column, and writes
@@ -42,7 +42,6 @@ import pickle
 import re
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -56,7 +55,7 @@ from joblib import Parallel, delayed
 from sklearn.model_selection import StratifiedKFold
 
 from crazy_u.features import feature_names
-from crazy_u.manifest import code_hash, environment
+from crazy_u.manifest import atomic_path, code_hash, environment
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +75,8 @@ TOP_K = (100, 1000)
 # IsolationForest subsample sizes: one forest per value.
 N_SUBSAMPLES = (64, 256, 1024, 4096, 1 << 14, 1 << 16)
 LIGHTGBM_PARAMS = {"n_estimators": 300, "learning_rate": 0.05, "num_leaves": 63}
-BOOTSTRAP_BLOCK = 10  # replicates per parallel task; fixed, so results do not depend on n_jobs
+N_REPEATS = 5  # cross-validation repeats of the classifier
+BOOTSTRAP_BLOCK = 10  # replicates per parallel job; fixed, so results do not depend on n_jobs
 
 
 def recall_metric(fraction):
@@ -87,10 +87,6 @@ def recall_metric(fraction):
 def top_metric(k):
     """Column name of the share of anomalies among the k top-ranked objects, e.g. frac_anomalies_top100."""
     return f"frac_anomalies_top{k}"
-
-
-RECALL_METRICS = tuple(recall_metric(f) for f in NORMAL_FRACTIONS)
-TOP_METRICS = tuple(top_metric(k) for k in TOP_K)
 
 
 def forest_score_column(n_subsamples):
@@ -121,12 +117,12 @@ def list_opsims(features_dir, opsims=None):
     return opsims or sorted(p.name for p in Path(features_dir).iterdir() if p.is_dir())
 
 
-def load_opsim_features(features_dir, opsim, columns=None):
+def load_opsim_features(features_dir, opsim):
     """Features of all seeds of one OpSim: <features_dir>/<opsim>/seed*.parquet."""
     paths = sorted((Path(features_dir) / opsim).glob("seed*.parquet"))
     if not paths:
         raise FileNotFoundError(f"no feature files in {Path(features_dir) / opsim}")
-    columns = columns or [*SCORE_ID_COLUMNS, *detection_features()]
+    columns = list(SCORE_ID_COLUMNS) + detection_features()
     return pd.concat((pd.read_parquet(path, columns=columns) for path in paths), ignore_index=True)
 
 
@@ -199,17 +195,6 @@ def rank_metrics(ranks, n_normal):
 
 # ---------------------------------------------------------------------------------------------
 # Files
-
-
-@contextmanager
-def atomic_path(path):
-    """A temporary path next to path, renamed to path when the block succeeds: a stopped run
-    never leaves a partial file that a resumed run would take for a finished one."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp{path.suffix}")
-    yield tmp
-    tmp.rename(path)
 
 
 def write_parquet(path, frame, settings):
@@ -295,7 +280,7 @@ def run_classifier(
     n_folds=5,
     params=None,
     random_state=0,
-    n_repeats=1,
+    n_repeats=N_REPEATS,
     n_jobs=-1,
     overwrite=False,
 ):
@@ -304,7 +289,7 @@ def run_classifier(
     is scored out of fold (stratified K-fold), and the anomalies are ranked among the normals by
     -probability, ties counting half. The models are not kept.
 
-    The cross-validation is repeated n_repeats times (the CLI uses 5) with other fold splits and
+    The cross-validation is repeated n_repeats times with other fold splits and
     random states (random_state + repeat), so the spread over repeats measures the training
     noise. Writes ranks.parquet (a ``repeat`` column) and scores.parquet (a
     ``score_r<repeat>_<class>`` column per repeat and class) per OpSim.
@@ -385,11 +370,6 @@ def train_forest(x_normal, fill, *, n_trees, n_subsamples, random_seed, n_jobs=-
     }
 
 
-def score(model, x):
-    """IsolationForest scores of raw feature rows: lower is more anomalous."""
-    return model["forest"].score_samples(fill_nan(x, model["fill"]))
-
-
 def run_isolation_forest(
     features_dir,
     output_dir,
@@ -427,7 +407,9 @@ def run_isolation_forest(
                 forest_settings | {"features": settings["features"], "fill": fill},
                 overwrite=overwrite,
             )
-            object_scores = columns[forest_score_column(n_sub)] = score(model, x)
+            object_scores = columns[forest_score_column(n_sub)] = model["forest"].score_samples(
+                fill_nan(x, model["fill"])
+            )
             normal_scores = np.sort(object_scores[normal])
             for anomaly_class in anomaly_classes(frame):
                 ranks = anomaly_ranks(normal_scores, object_scores[model_column == anomaly_class])
@@ -475,8 +457,6 @@ def bootstrap_metrics(scores, n_boot=1000, random_seed=0, ties="none", n_jobs=-1
 
     Replicates run in blocks of BOOTSTRAP_BLOCK on n_jobs processes, each block with its own
     generator spawned from random_seed, so the result depends on the seed but not on n_jobs.
-    random_seed may also be an object with an integers method: then all replicates use it,
-    in order, in this process.
     """
     normal = ~scores["is_uv_anomaly"].to_numpy()
     model = scores["model"].to_numpy()
@@ -486,17 +466,13 @@ def bootstrap_metrics(scores, n_boot=1000, random_seed=0, ties="none", n_jobs=-1
     sorted_normals = {}
     for column in {column for *_, column in columns}:
         values = scores[column].to_numpy()[normal]
-        valid = ~np.isnan(values)  # every normal has a score; a NaN one would be left out
-        order = np.flatnonzero(valid)[np.argsort(values[valid], kind="stable")]
+        order = np.argsort(values, kind="stable")
         sorted_normals[column] = (values[order], order)
     anomalies = {
         c: {column: scores[column].to_numpy()[model == c] for *_, cc, column in columns if cc == c} for c in classes
     }
     n_normal = int(normal.sum())
     args = (sorted_normals, anomalies, columns, classes, n_normal, ties)
-    if hasattr(random_seed, "integers"):
-        return pd.DataFrame(_bootstrap_block(random_seed, range(n_boot), *args))
-
     starts = range(0, n_boot, BOOTSTRAP_BLOCK)
     seeds = np.random.SeedSequence(random_seed).spawn(len(starts))
     blocks = Parallel(n_jobs=n_jobs, backend="loky")(
@@ -554,16 +530,14 @@ def run_bootstrap(output_dir, n_boot=1000, random_seed=0, overwrite=False, n_job
         # Independent resamplings per OpSim: the seed is combined with the OpSim name.
         seed = [random_seed, zlib.crc32(scores_path.parent.name.encode())]
         logger.info(f"{scores_path.parent.name}: {n_boot} bootstrap replicates")
-        frame = bootstrap_metrics(
-            scores, n_boot=n_boot, random_seed=seed, ties=settings.get("ties", "none"), n_jobs=n_jobs
-        )
+        frame = bootstrap_metrics(scores, n_boot=n_boot, random_seed=seed, ties=settings["ties"], n_jobs=n_jobs)
         write_parquet(path, frame, settings | {"n_boot": n_boot, "bootstrap_random_seed": random_seed})
     return paths
 
 
 def read_bootstrap(output_dir):
-    """All bootstrap files of a results directory as one frame with an ``opsim`` column, or None."""
+    """All bootstrap files of a results directory as one frame with an ``opsim`` column."""
     paths = sorted(Path(output_dir).glob("*/bootstrap.parquet"))
     if not paths:
-        return None
+        raise FileNotFoundError(f"no bootstrap files in {output_dir}: run `crazy-u-sim bootstrap` first")
     return pd.concat((pd.read_parquet(path).assign(opsim=path.parent.name) for path in paths), ignore_index=True)

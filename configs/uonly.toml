@@ -5,13 +5,11 @@ opsim_dir = "data/opsim"
 output_dir = "output/uonly/lightcurves"
 
 [run]
-backend = "loky"           # "sequential" or "loky"
 n_jobs = -1
 chunk_size = 5000         # the run manifest lists every size: keep them all to resume
 seed = 20261217
 noise = "uncleval"
 pair_twins = true
-twin_fraction = 1.0        # each twin gets as many objects as its parent (pairing needs it)
 
 [models.sn_ia_salt3]
 num_samples = 320000

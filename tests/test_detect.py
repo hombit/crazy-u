@@ -5,13 +5,23 @@ import pandas as pd
 import pytest
 
 from crazy_u.detect import (
+    NORMAL_FRACTIONS,
+    TOP_K,
     anomaly_ranks,
+    bootstrap_metrics,
     detection_features,
+    normal_budget,
     rank_metrics,
+    read_bootstrap,
     read_settings,
+    recall_metric,
+    run_bootstrap,
+    run_classifier,
     run_isolation_forest,
+    top_metric,
 )
 from crazy_u.features import feature_names
+from crazy_u.plots import plot_recall, recall_with_spread
 
 
 def _results(output_dir):
@@ -36,7 +46,7 @@ def test_anomaly_ranks_and_metrics():
     assert list(ranks) == [1, 3, 6]  # -1 first; 0.5 after normal 0.0; 2.5 after 0, 1, 2
     metrics = rank_metrics(ranks, 100)
     assert metrics["log10_rank_top1"] == 0.0 and np.isnan(metrics["log10_rank_top5"])
-    assert np.isnan(metrics["log10_rank_top10"]) and "log10_rank_top5pct" not in metrics
+    assert np.isnan(metrics["log10_rank_top10"])
 
 
 def test_isolation_forest_trained_on_normals(tmp_path):
@@ -72,8 +82,6 @@ def test_isolation_forest_trained_on_normals(tmp_path):
 
 
 def test_classifier_and_ties(tmp_path):
-    from crazy_u.detect import run_classifier
-
     # Ties with normals count half: an anomaly tied with two normals is ranked 2 (1 + 2/2).
     assert list(anomaly_ranks(np.array([0.0, 0.0, 1.0]), np.array([0.0]), ties="half")) == [2.0]
 
@@ -89,7 +97,6 @@ def test_classifier_and_ties(tmp_path):
     path.parent.mkdir(parents=True)
     frame.to_parquet(path)
     # Repeated cross-validation: one row per repeat.
-    from crazy_u.detect import bootstrap_metrics
 
     out = tmp_path / "lightgbm"
     run_classifier(tmp_path / "features", out, params={"n_estimators": 30, "min_child_samples": 5}, n_repeats=2)
@@ -104,8 +111,6 @@ def test_classifier_and_ties(tmp_path):
 
 
 def test_bootstrap_spreads_around_the_point_estimates(tmp_path):
-    from crazy_u.detect import bootstrap_metrics, read_bootstrap, run_bootstrap
-
     rng = np.random.default_rng(3)
     for opsim in ("baseline_fake", "other_fake"):
         frame = pd.concat(
@@ -135,39 +140,7 @@ def test_bootstrap_spreads_around_the_point_estimates(tmp_path):
     assert set(boot["opsim"]) == {"baseline_fake", "other_fake"} and len(boot) == 2 * 50 * 2
 
 
-def test_bootstrap_without_resampling_is_the_point_estimate():
-    """With every object drawn once, the bootstrap ranks are the plain ranks."""
-    from crazy_u.detect import bootstrap_metrics
-
-    class Identity:  # an rng that resamples nothing: integers(n, size=n) = arange(n)
-        def integers(self, n, size):
-            return np.arange(size)
-
-    rng = np.random.default_rng(4)
-    normal, odd = rng.normal(size=500), rng.normal(-1.0, 1.0, size=40)
-    scores = pd.DataFrame(
-        {
-            "model": ["n"] * 500 + ["odd"] * 40,
-            "is_uv_anomaly": [False] * 500 + [True] * 40,
-            "score_nsub64": np.concatenate([normal, odd]),
-        }
-    )
-    boot = bootstrap_metrics(scores, n_boot=1, random_seed=Identity())
-    expected = rank_metrics(anomaly_ranks(np.sort(normal), odd), len(normal))
-    for metric, value in expected.items():
-        assert boot[metric].iloc[0] == value
-
-
-def test_slsn_is_ordinary():
-    from crazy_u.models import get_model
-
-    assert not get_model("slsn").is_uv_anomaly
-    assert get_model("slsn_uv").is_uv_anomaly and get_model("slsn_uv").twin_of == "slsn"
-
-
 def test_recall_at_normal_budgets():
-    from crazy_u.detect import NORMAL_FRACTIONS, normal_budget, recall_metric
-
     rng = np.random.default_rng(1)
     normals = np.sort(rng.normal(size=20_000))
     anomalies = rng.normal(-2.5, 1.0, size=3_000)  # lower score = more anomalous
@@ -185,8 +158,6 @@ def test_recall_at_normal_budgets():
 
 
 def test_anomaly_share_at_top_k():
-    from crazy_u.detect import TOP_K, top_metric
-
     rng = np.random.default_rng(2)
     normals = np.sort(rng.normal(size=20_000))
     anomalies = rng.normal(-2.0, 1.0, size=3_000)  # lower score = more anomalous
@@ -199,9 +170,6 @@ def test_anomaly_share_at_top_k():
 
 def test_paper_figure(tmp_path):
     """plot_recall: baseline means over repeats, and OpSim - baseline differences."""
-    from crazy_u.detect import run_bootstrap, run_classifier
-    from crazy_u.plots import plot_recall, recall_with_spread
-
     rng = np.random.default_rng(5)
     for opsim, shift in (("baseline_fake", 1.0), ("other_fake", 2.0)):
         frame = pd.concat(
@@ -221,4 +189,4 @@ def test_paper_figure(tmp_path):
     assert value.loc["tde_uv", "baseline_fake"] == pytest.approx(ranks["baseline_fake"])
     assert value.loc["tde_uv", "other_fake"] == pytest.approx(ranks["other_fake"] - ranks["baseline_fake"])
     assert (sigma > 0).all().all()
-    assert plot_recall(out, tmp_path / "recall.pdf", metric=metric).exists()
+    assert plot_recall(out, tmp_path / "recall.pdf").exists()

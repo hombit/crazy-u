@@ -23,16 +23,14 @@ import time
 import tomllib
 from pathlib import Path
 
-from crazy_u.aad import run_aad
-from crazy_u.detect import N_SUBSAMPLES, run_bootstrap, run_classifier, run_isolation_forest
+from crazy_u import aad
+from crazy_u.detect import N_REPEATS, N_SUBSAMPLES, run_bootstrap, run_classifier, run_isolation_forest
 from crazy_u.features import FEATURE_MODULES, feature_names, read_manifest, write_run_features
 from crazy_u.manifest import check_manifest, code_hash, environment
 from crazy_u.models import MODELS, get_model, prefetch_model_data
 from crazy_u.opsims import DEFAULT_OPSIMS, prefetch
 from crazy_u.plots import plot_recall
-from crazy_u.rates import TWIN_FRACTION
-from crazy_u.runner import run_tasks
-from crazy_u.tasks import SIM_MODULES, make_tasks, run_dir
+from crazy_u.simulation import SIM_MODULES, make_chunks, run_chunks, run_dir
 
 logger = logging.getLogger(__name__)
 
@@ -52,11 +50,11 @@ def load_config(path):
     return config
 
 
-def resolve_counts(models_config, twin_fraction=TWIN_FRACTION):
+def resolve_counts(models_config):
     """Number of objects per model and OpSim.
 
     Rates are not modelled: ordinary models take num_samples from the config, chosen to give
-    enough data. A twin without its own num_samples gets twin_fraction of its parent's.
+    enough data. A twin without its own num_samples gets its parent's, as pairing needs.
     """
     counts = {}
     for name, spec in models_config.items():
@@ -66,33 +64,32 @@ def resolve_counts(models_config, twin_fraction=TWIN_FRACTION):
         parent = get_model(name).twin_of
         if parent is None or parent not in models_config or "num_samples" not in models_config[parent]:
             raise ValueError(f"{name}: set num_samples, or configure its parent model with num_samples")
-        counts[name] = max(1, round(twin_fraction * models_config[parent]["num_samples"]))
+        counts[name] = int(models_config[parent]["num_samples"])
     return counts
 
 
 def chunk_sizes(config):
-    """Objects per task: run.chunk_size as the default, overridden by models.<name>.chunk_size."""
-    default = config.get("run", {}).get("chunk_size", 10_000)
+    """Objects per chunk: run.chunk_size as the default, overridden by models.<name>.chunk_size."""
     sizes = {name: int(spec["chunk_size"]) for name, spec in config["models"].items() if "chunk_size" in spec}
-    return {"default": default, **sizes}
+    return {"default": config["run"]["chunk_size"]} | sizes
 
 
 def run_settings(config):
-    """The settings of a simulation run, defaults filled in: the tasks are built from them, and
-    the run manifest records them."""
-    run = config.get("run", {})
+    """The settings of a simulation run: the chunks are built from them, and the run manifest
+    records them."""
+    run = config["run"]
     return {
-        "seed": run.get("seed", 0),
+        "seed": run["seed"],
         "chunk_size": chunk_sizes(config),
-        "counts": resolve_counts(config["models"], run.get("twin_fraction", TWIN_FRACTION)),
-        "noise": run.get("noise", "poisson"),
-        "pair_twins": run.get("pair_twins", False),
+        "counts": resolve_counts(config["models"]),
+        "noise": run["noise"],
+        "pair_twins": run["pair_twins"],
     }
 
 
-def simulation_tasks(config, settings):
-    """Every chunk of the run, as tasks (run and status use the same list)."""
-    return make_tasks(
+def simulation_chunks(config, settings):
+    """Every chunk of the run (run and status use the same list)."""
+    return make_chunks(
         settings["counts"],
         config["opsims"],
         opsim_dir=config["opsim_dir"],
@@ -101,7 +98,6 @@ def simulation_tasks(config, settings):
         base_seed=settings["seed"],
         noise=settings["noise"],
         pair_twins=settings["pair_twins"],
-        simulate_kwargs={name: spec.get("simulate_kwargs", {}) for name, spec in config["models"].items()},
     )
 
 
@@ -112,24 +108,25 @@ def simulation_tasks(config, settings):
 def _prefetch_parser(commands):
     parser = commands.add_parser("prefetch", help="download the OpSims into the config's opsim_dir, and model data")
     parser.set_defaults(func=cmd_prefetch)
-    parser.add_argument("config", nargs="?", help="config file (default: all OpSims into data/opsim)")
+    parser.add_argument("config")
     parser.add_argument("--force", action="store_true")
 
 
 def cmd_prefetch(args):
-    config = load_config(args.config) if args.config else {"opsims": list(DEFAULT_OPSIMS), "opsim_dir": "data/opsim"}
+    config = load_config(args.config)
     prefetch(config["opsims"], config["opsim_dir"], force=args.force)
     prefetch_model_data()
     return 0
 
 
 # One thread per process for JAX (EzTaoX): set before the workers start, which inherit it.
-SINGLE_THREAD_XLA_FLAGS = ("--xla_cpu_multi_thread_eigen=false", "intra_op_parallelism_threads=1")
+SINGLE_THREAD_XLA_FLAG = "--xla_cpu_multi_thread_eigen=false"
 
 
 def _single_thread_jax():
     flags = os.environ.get("XLA_FLAGS", "").split()
-    os.environ["XLA_FLAGS"] = " ".join(flags + [f for f in SINGLE_THREAD_XLA_FLAGS if f not in flags])
+    if SINGLE_THREAD_XLA_FLAG not in flags:
+        os.environ["XLA_FLAGS"] = " ".join(flags + [SINGLE_THREAD_XLA_FLAG])
 
 
 def _run_parser(commands):
@@ -147,30 +144,22 @@ def _run_parser(commands):
 def cmd_run(args):
     config = load_config(args.config)
     _single_thread_jax()
-    run = config.get("run", {})
     settings = run_settings(config)
-    manifest = (
-        {
-            "code_hash": code_hash(SIM_MODULES),
-        }
-        | settings
-        | environment((*SIM_PACKAGES, "numpy", "scipy", "astropy"))
-    )
+    environment_ = environment(SIM_PACKAGES + ("numpy", "scipy", "astropy"))
+    manifest = {"code_hash": code_hash(SIM_MODULES)} | settings | environment_
     for opsim in config["opsims"]:
         check_manifest(
-            run_dir(config["output_dir"], opsim, manifest["seed"]),
+            run_dir(config["output_dir"], opsim, settings["seed"]),
             manifest,
-            keys=("code_hash", "seed", "chunk_size", "noise", "pair_twins", *SIM_PACKAGES),
+            keys=("code_hash", "seed", "chunk_size", "noise", "pair_twins") + SIM_PACKAGES,
             force=args.overwrite or args.force_resume,
         )
     for name, n in settings["counts"].items():
         logger.info(f"{name}: {n} objects per OpSim")
-    tasks = simulation_tasks(config, settings)
-    logger.info(f"{len(tasks)} tasks")
-    done, failed = run_tasks(
-        tasks, backend=run.get("backend", "loky"), n_jobs=run.get("n_jobs", 1), overwrite=args.overwrite
-    )
-    print(f"{len(done)} tasks done, {len(failed)} failed")
+    chunks = simulation_chunks(config, settings)
+    logger.info(f"{len(chunks)} chunks")
+    done, failed = run_chunks(chunks, n_jobs=config["run"]["n_jobs"], overwrite=args.overwrite)
+    print(f"{len(done)} chunks done, {len(failed)} failed")
     return 1 if failed else 0
 
 
@@ -182,16 +171,16 @@ def _bar(done, total, width=30):
 def status_report(config):
     """Text report of finished chunks (parquet files on disk) per OpSim and per model."""
     settings = run_settings(config)
-    done = {task: task.output_path.exists() for task in simulation_tasks(config, settings)}
+    done = {chunk: chunk.output_path.exists() for chunk in simulation_chunks(config, settings)}
     seed = settings["seed"]
     lines = [f"{config['output_dir']} (seed {seed}): {_bar(sum(done.values()), len(done))}", "", "by OpSim:"]
     width = max(len(name) for name in config["opsims"] + list(config["models"]))
     for opsim in config["opsims"]:
-        sub = [ok for task, ok in done.items() if task.opsim == opsim]
+        sub = [ok for chunk, ok in done.items() if chunk.opsim == opsim]
         lines.append(f"  {opsim:<{width}} {_bar(sum(sub), len(sub))}")
     lines += ["", "by model:"]
     for model in config["models"]:
-        sub = [ok for task, ok in done.items() if task.model == model]
+        sub = [ok for chunk, ok in done.items() if chunk.model == model]
         lines.append(f"  {model:<{width}} {_bar(sum(sub), len(sub))}")
     return "\n".join(lines)
 
@@ -218,14 +207,6 @@ def cmd_status(args):
         return 0
 
 
-def features_dir(config):
-    """Feature output directory: features.output_dir, by default "features" next to output_dir
-    (output/uonly/lightcurves -> output/uonly/features). One file per run: <opsim>/seed<N>.parquet.
-    """
-    default = Path(config["output_dir"]).parent / "features"
-    return Path(config.get("features", {}).get("output_dir", default))
-
-
 def _features_parser(commands):
     parser = commands.add_parser("features", help="extract light-curve features: one file per OpSim and seed")
     parser.set_defaults(func=cmd_features)
@@ -235,18 +216,18 @@ def _features_parser(commands):
 
 def cmd_features(args):
     config = load_config(args.config)
-
-    seed = config.get("run", {}).get("seed", 0)
-    n_jobs = config.get("features", {}).get("n_jobs", -1)
+    seed = config["run"]["seed"]
+    # One file per run, next to the light curves: output/uonly/features/<opsim>/seed<N>.parquet.
+    features_dir = Path(config["output_dir"]).parent / "features"
     base = {
         "code_hash": code_hash(FEATURE_MODULES),
         "features": feature_names(),
     } | environment(("light-curve", "nested-pandas", "pyarrow", "numpy"))
     for opsim in config["opsims"]:
         sim_dir = run_dir(config["output_dir"], opsim, seed)
-        path = features_dir(config) / opsim / f"seed{seed}.parquet"
+        path = features_dir / opsim / f"seed{seed}.parquet"
         if path.exists() and not args.overwrite:
-            old = read_manifest(path) or {}
+            old = read_manifest(path)
             stale = [key for key in ("code_hash", "features", "light-curve") if old.get(key) != base[key]]
             if stale:
                 raise SystemExit(f"{path} was made with other {', '.join(stale)}: use --overwrite")
@@ -257,7 +238,7 @@ def cmd_features(args):
             "simulation_dir": str(sim_dir),
             "simulation_manifest": json.loads(sim_manifest.read_text()) if sim_manifest.exists() else None,
         }
-        write_run_features(sim_dir, path, seed, manifest, n_jobs=n_jobs)
+        write_run_features(sim_dir, path, seed, manifest, n_jobs=config["features"]["n_jobs"])
     return 0
 
 
@@ -278,7 +259,7 @@ def _classifier_parser(commands):
     parser.add_argument(
         "--n-repeats",
         type=int,
-        default=5,
+        default=N_REPEATS,
         help="cross-validation repeats with other folds and random states (training noise)",
     )
 
@@ -333,9 +314,7 @@ def _isoforest_parser(commands):
     parser.set_defaults(func=cmd_isoforest)
     _detection_args(parser, "isoforest")
     parser.add_argument("--n-trees", type=int, default=5000)
-    parser.add_argument(
-        "--n-subsamples", type=int, nargs="+", help="one forest per value (default: detect.N_SUBSAMPLES, 64 to 65536)"
-    )
+    parser.add_argument("--n-subsamples", type=int, nargs="+", default=list(N_SUBSAMPLES), help="one forest per value")
     parser.add_argument("--seed", type=int, default=0, help="random seed of the forests")
 
 
@@ -344,7 +323,7 @@ def cmd_isoforest(args):
         args.features_dir,
         args.output_dir,
         args.opsims,
-        n_subsamples=args.n_subsamples or N_SUBSAMPLES,
+        n_subsamples=args.n_subsamples,
         n_trees=args.n_trees,
         random_seed=args.seed,
         n_jobs=args.n_jobs,
@@ -357,9 +336,13 @@ def _aadforest_parser(commands):
     parser = commands.add_parser("aadforest", help="active anomaly detection with a simulated expert (side experiment)")
     parser.set_defaults(func=cmd_aadforest)
     _detection_args(parser, "aadforest", n_jobs_help="parallel experiments")
-    parser.add_argument("--contamination", type=float, default=1e-3, help="anomalies in the pool per normal object")
-    parser.add_argument("--n-queries", type=int, default=1000)
-    parser.add_argument("--n-repeats", type=int, default=5, help="repeats: forest, anomaly subsample, known examples")
+    parser.add_argument(
+        "--contamination", type=float, default=aad.CONTAMINATION, help="anomalies in the pool per normal object"
+    )
+    parser.add_argument("--n-queries", type=int, default=aad.N_QUERIES)
+    parser.add_argument(
+        "--n-repeats", type=int, default=aad.N_REPEATS, help="repeats: forest, anomaly subsample, known examples"
+    )
     parser.add_argument("--n-known", type=int, default=0, help="anomalies of the class labelled before the first query")
     parser.add_argument("--classes", nargs="+", help="anomaly classes to run (default: all)")
     parser.add_argument("--n-trees", type=int, default=100)
@@ -369,7 +352,7 @@ def _aadforest_parser(commands):
 
 
 def cmd_aadforest(args):
-    run_aad(
+    aad.run_aad(
         args.features_dir,
         args.output_dir,
         args.opsims,

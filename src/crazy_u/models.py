@@ -1,15 +1,12 @@
 """Registry of the simulated models: ordinary populations and their rare twins.
 
-A model is registered as a factory ``factory(survey) -> lightcurvelynx model``; the UV changes
-of the twins are keyword parameters whose defaults are the values simulated. Factories run
+A model is registered as a factory ``factory(survey) -> lightcurvelynx model``. Factories run
 inside the worker, so nothing heavy is pickled; they get the SurveyInfo to draw t0 within the
 survey span and (RA, Dec) within its footprint. Each registration also records:
 
-* ``rate_class``: the class in crazy_u.rates whose redshift distribution it uses;
 * ``twin_of``: the parent model of a twin (a rare population). It sets the twin's default count
-  (cli.resolve_counts) and its pairing (tasks.make_tasks);
-* ``is_uv_anomaly``: True for the rare populations (default: for the twins), written to every
-  output row;
+  (cli.resolve_counts) and its pairing (simulation.make_chunks); ``is_uv_anomaly``, written to every
+  output row, is True for the twins;
 * ``simulate_kwargs``: model-specific simulate_lightcurves arguments (time windows).
 
 Counts are not modelled here: they come from the run config.
@@ -17,12 +14,12 @@ Counts are not modelled here: they come from the run config.
 Population priors (PRIORS) are literature-motivated ranges, not fits to observed populations:
 the samples are built to compare cadences, not to predict counts.
 
-Sign convention: "+X u" (X mag brighter in the UV) is uv_delta_mag = -X.
+Sign convention: "+X u" (X mag brighter in the UV) is a magnitude change of -X.
 """
 
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import sncosmo
@@ -49,34 +46,26 @@ from crazy_u.rates import redshift_sampler
 
 @dataclass(frozen=True)
 class ModelSpec:
-    name: str
     factory: Callable
-    rate_class: str | None = None
-    twin_of: str | None = None
-    is_uv_anomaly: bool = False
-    simulate_kwargs: dict = field(default_factory=dict)
+    twin_of: str | None
+    simulate_kwargs: dict
+
+    @property
+    def is_uv_anomaly(self):
+        """Whether the model is a rare population: the twins are."""
+        return self.twin_of is not None
 
 
 MODELS: dict[str, ModelSpec] = {}
 
 
-def register_model(name, *, rate_class=None, twin_of=None, is_uv_anomaly=None, **simulate_kwargs):
-    """Decorator registering a model factory.
-
-    ``twin_of`` names the parent of a twin; ``is_uv_anomaly`` defaults to whether it is one.
-    """
+def register_model(name, *, twin_of=None, **simulate_kwargs):
+    """Decorator registering a model factory; ``twin_of`` names the parent of a twin."""
 
     def decorator(factory):
         if name in MODELS:
             raise ValueError(f"Model {name!r} is already registered")
-        MODELS[name] = ModelSpec(
-            name=name,
-            factory=factory,
-            rate_class=rate_class,
-            twin_of=twin_of,
-            is_uv_anomaly=twin_of is not None if is_uv_anomaly is None else is_uv_anomaly,
-            simulate_kwargs=simulate_kwargs,
-        )
+        MODELS[name] = ModelSpec(factory=factory, twin_of=twin_of, simulate_kwargs=simulate_kwargs)
         return factory
 
     return decorator
@@ -85,7 +74,7 @@ def register_model(name, *, rate_class=None, twin_of=None, is_uv_anomaly=None, *
 def prefetch_model_data():
     """Download the model data the models use, once, before workers start: on first use, many
     workers would download the same files at once."""
-    for source in ("salt3", *SN_II_TEMPLATES):
+    for source in ("salt3",) + SN_II_TEMPLATES:
         sncosmo.get_source(source)
         print(f"sncosmo {source}: cached")
     print(f"AGN template: {fetch_template()}")
@@ -209,21 +198,12 @@ def _radec(survey, label):
     return ObsTableUniformRADECSampler(survey.obstable, node_label=label)
 
 
-def _window(observed_window):
-    """An observer-frame wavelength window: "u" for U_ONLY_WINDOW_AA, a (lo, hi) pair, or None."""
-    if isinstance(observed_window, str):
-        if observed_window != "u":
-            raise ValueError(f"unknown observed window {observed_window!r}, only 'u' is defined")
-        return U_ONLY_WINDOW_AA
-    return None if observed_window is None else tuple(observed_window)
-
-
 def _with_igm(model):
     model.add_effect(MadauIGMEffect())
     return model
 
 
-def _redback(survey, *, source, rate_class, label, priors=None, t0_before=0.0, node_label="source"):
+def _redback(survey, *, source, rate_class, label, priors=None, t0_before=0.0):
     """A redback model (source) with the PRIORS entry priors (default: source), redshifts of
     rate_class, t0 from t0_before days before the survey, and IGM absorption. label prefixes
     the position node's label."""
@@ -237,7 +217,7 @@ def _redback(survey, *, source, rate_class, label, priors=None, t0_before=0.0, n
         ra=radec.ra,
         dec=radec.dec,
         phase_bounds=(1e-3, None),
-        node_label=node_label,
+        node_label="source",
     )
     return _with_igm(model)
 
@@ -257,9 +237,12 @@ def constant(survey):
 # --------------------------------------------------------------------------------------
 # SNe Ia
 # --------------------------------------------------------------------------------------
-def _salt3(survey):
-    """SALT3 SN Ia with Planck18 distances (Tripp relation): the SN Ia and its twin share it."""
+_IA_WINDOW = (-50.0, 150.0)  # observer-frame days around B max
 
+
+@register_model("sn_ia_salt3", obs_time_window_offset=_IA_WINDOW)
+def sn_ia_salt3(survey):
+    """SN Ia, SALT3 with UV extrapolated below 2000 A rest; Planck18 distances (Tripp relation)."""
     radec = _radec(survey, "salt3_radec")
     redshift = redshift_sampler("sn_ia")
     x1 = NumpyRandomFunc("normal", loc=0.0, scale=1.0)
@@ -289,30 +272,17 @@ def _salt3(survey):
     return _with_igm(model)
 
 
-_IA_WINDOW = (-50.0, 150.0)  # observer-frame days around B max
-
-
-@register_model("sn_ia_salt3", rate_class="sn_ia", obs_time_window_offset=_IA_WINDOW)
-def sn_ia_salt3(survey):
-    """SN Ia, SALT3 with UV extrapolated below 2000 A rest."""
-    return _salt3(survey)
-
-
-@register_model("sn_ia_salt3_early_uv", rate_class="sn_ia", twin_of="sn_ia_salt3", obs_time_window_offset=_IA_WINDOW)
-def sn_ia_salt3_early_uv(survey, *, uv_delta_mag=-2.0, uv_phase_start=-18.0, uv_phase_end=-15.0, observed_window="u"):
+@register_model("sn_ia_salt3_early_uv", twin_of="sn_ia_salt3", obs_time_window_offset=_IA_WINDOW)
+def sn_ia_salt3_early_uv(survey):
     """SN Ia, SALT3 +2u at rest -18 to -15 d from B max (about the first 3 d after explosion).
 
     The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA)."""
     return add_rest_uv_mag_effect(
-        _salt3(survey),
-        uv_delta_mag,
-        uv_phase_start=uv_phase_start,
-        uv_phase_end=uv_phase_end,
-        observed_window=_window(observed_window),
+        sn_ia_salt3(survey), -2.0, uv_phase_start=-18.0, uv_phase_end=-15.0, observed_window=U_ONLY_WINDOW_AA
     )
 
 
-@register_model("sn_ia_arnett", rate_class="sn_ia", obs_time_window_offset=(1e-3, 200.0))
+@register_model("sn_ia_arnett", obs_time_window_offset=(1e-3, 200.0))
 def sn_ia_arnett(survey):
     """SN Ia, Arnett model with redback's cutoff blackbody (redback type_1a)."""
     return _redback(survey, source="type_1a", rate_class="sn_ia", label="arnett", t0_before=30.0)
@@ -332,7 +302,7 @@ def _sncosmo_template_amplitude(source_name):
     return amplitude
 
 
-@register_model("sn_ii", rate_class="sn_ii", obs_time_window_offset=(-30.0, 250.0))
+@register_model("sn_ii", obs_time_window_offset=(-30.0, 250.0))
 def sn_ii(survey):
     """SN II, a random V19 (Vincenzi et al. 2019, UV-extended) sncosmo template."""
 
@@ -360,7 +330,7 @@ def sn_ii(survey):
     return RandomMultiObjectModel(templates, ra=radec.ra, dec=radec.dec, t0=t0, redshift=redshift, node_label="source")
 
 
-@register_model("sn_ii_shock_cooling", rate_class="sn_ii", twin_of="sn_ii", obs_time_window_offset=(1e-3, 250.0))
+@register_model("sn_ii_shock_cooling", twin_of="sn_ii", obs_time_window_offset=(1e-3, 250.0))
 def sn_ii_shock_cooling(survey):
     """SN II with RSG shock cooling (redback Sapir & Waxman + Arnett)."""
     return _redback(
@@ -368,8 +338,8 @@ def sn_ii_shock_cooling(survey):
     )
 
 
-@register_model("unnova", rate_class="unnova", twin_of="sn_ii", obs_time_window_offset=(1e-3, 400.0))
-def unnova(survey, *, uv_delta_mag=1.0, uv_phase_start=10.0, uv_phase_end=365.0):
+@register_model("unnova", twin_of="sn_ii", obs_time_window_offset=(1e-3, 400.0))
+def unnova(survey):
     """Failed SN: weak breakout (Piro 2013 scale), -1u at rest 10-365 d."""
     model = _redback(
         survey,
@@ -379,14 +349,14 @@ def unnova(survey, *, uv_delta_mag=1.0, uv_phase_start=10.0, uv_phase_end=365.0)
         label="unnova",
         t0_before=30.0,
     )
-    return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end)
+    return add_rest_uv_mag_effect(model, 1.0, uv_phase_start=10.0, uv_phase_end=365.0)
 
 
 # --------------------------------------------------------------------------------------
 # LFBOTs
 # --------------------------------------------------------------------------------------
 # The LFBOT model is undefined for t <= t0, so windows start just after t0.
-@register_model("lfbot", rate_class="lfbot", obs_time_window_offset=(1e-3, 200.0))
+@register_model("lfbot", obs_time_window_offset=(1e-3, 200.0))
 def lfbot(survey):
     """LFBOT, Metzger (2022) WR-BH merger model (crazy_u.lfbot: a faster ODE solve)."""
 
@@ -464,25 +434,20 @@ def _tde(survey, label):
     return _redback(survey, source="tde_analytical", rate_class="tde", label=label, t0_before=60.0)
 
 
-@register_model("tde", rate_class="tde", obs_time_window_offset=_TDE_WINDOW)
+@register_model("tde", obs_time_window_offset=_TDE_WINDOW)
 def tde(survey):
     """TDE, redback tde_analytical."""
     return _tde(survey, "tde")
 
 
-@register_model("tde_uv", rate_class="tde", twin_of="tde", obs_time_window_offset=_TDE_WINDOW)
-def tde_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=0.0, uv_phase_end=220.0, observed_window="u"):
+@register_model("tde_uv", twin_of="tde", obs_time_window_offset=_TDE_WINDOW)
+def tde_uv(survey):
     """TDE +1u over the whole flare (rest 0-220 d from disruption, ~ -20 to +200 d from peak).
 
     The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA): with a
     fixed rest-frame cutoff (the Balmer limit) it would fall mostly in g at these redshifts."""
-    model = _tde(survey, "tde_uv")
     return add_rest_uv_mag_effect(
-        model,
-        uv_delta_mag,
-        uv_phase_start=uv_phase_start,
-        uv_phase_end=uv_phase_end,
-        observed_window=_window(observed_window),
+        _tde(survey, "tde_uv"), -1.0, uv_phase_start=0.0, uv_phase_end=220.0, observed_window=U_ONLY_WINDOW_AA
     )
 
 
@@ -496,9 +461,10 @@ def _amp_scale(params):
     return jnp.atleast_1d(params["log_amp_scale"])
 
 
-def _agn(survey):
-    """EzTaoX damped random walk AGN drawn from crazy_u.agn.population_table: the AGN and the
-    changing-look AGN share it."""
+@register_model("agn")
+def agn(survey):
+    """AGN: EzTaoX multiband damped random walk, PD16 luminosity function, MacLeod (2010) DRW
+    parameters and composite-quasar colors (crazy_u.agn.population_table)."""
     # EzTaoX loads JAX: import it in the worker, after cli sets single-threaded XLA_FLAGS.
     from eztaox.kernels.quasisep import Exp
     from lightcurvelynx.models.eztaox_models import EzTaoXWrapperModel
@@ -533,28 +499,13 @@ def _agn(survey):
         )
 
 
-@register_model("agn")
-def agn(survey):
-    """AGN: EzTaoX multiband damped random walk, PD16 luminosity function, MacLeod (2010) DRW
-    parameters and composite-quasar colors (crazy_u.agn)."""
-    return _agn(survey)
-
-
 @register_model("clagn", twin_of="agn")
-def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 365.25):
-    """Changing-look AGN: the parent AGN with its observed u flux brighter by -step_delta_mag
-    for 1-3 yr (observer frame) from a start uniform over the survey; other bands unchanged."""
-
-    model = _agn(survey)
-    times = np.asarray(survey.obstable["time"])
-    model.add_effect(
-        ObsBandStepEffect(
-            step_delta_mag,
-            NumpyRandomFunc("uniform", low=times.min(), high=times.max()),
-            NumpyRandomFunc("uniform", low=duration_min, high=duration_max),
-            band="u",
-        )
-    )
+def clagn(survey):
+    """Changing-look AGN: the parent AGN with its observed u flux 1 mag brighter for 1-3 yr
+    (observer frame) from a start uniform over the survey; other bands unchanged."""
+    model = agn(survey)
+    duration = NumpyRandomFunc("uniform", low=365.25, high=3 * 365.25)
+    model.add_effect(ObsBandStepEffect(-1.0, _t0_sampler(survey), duration, band="u"))
     return model
 
 
@@ -564,25 +515,13 @@ def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 
 _SLSN_WINDOW = (1e-3, 1000.0)  # observer-frame days after t0 (explosion)
 
 
-def _slsn(survey, label):
-    """redback slsn: the SLSN and its twin share it."""
-    return _redback(survey, source="slsn", rate_class="slsn", label=label, t0_before=100.0)
-
-
-@register_model("slsn", rate_class="slsn", obs_time_window_offset=_SLSN_WINDOW)
+@register_model("slsn", obs_time_window_offset=_SLSN_WINDOW)
 def slsn(survey):
     """SLSN, redback magnetar model with cutoff blackbody; rest cutoff 2000-4000 A."""
-    return _slsn(survey, "slsn")
+    return _redback(survey, source="slsn", rate_class="slsn", label="slsn", t0_before=100.0)
 
 
-@register_model("slsn_uv", rate_class="slsn", twin_of="slsn", obs_time_window_offset=_SLSN_WINDOW)
-def slsn_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=-np.inf, uv_phase_end=np.inf, observed_window="u"):
+@register_model("slsn_uv", twin_of="slsn", obs_time_window_offset=_SLSN_WINDOW)
+def slsn_uv(survey):
     """SLSN with a UV excess in the rest-frame wavelengths observed in u (U_ONLY_WINDOW_AA)."""
-    model = _slsn(survey, "slsn")  # the parent's node labels (as before the twin existed)
-    return add_rest_uv_mag_effect(
-        model,
-        uv_delta_mag,
-        uv_phase_start=uv_phase_start,
-        uv_phase_end=uv_phase_end,
-        observed_window=_window(observed_window),
-    )
+    return add_rest_uv_mag_effect(slsn(survey), -1.0, observed_window=U_ONLY_WINDOW_AA)

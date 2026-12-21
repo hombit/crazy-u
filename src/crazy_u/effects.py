@@ -4,35 +4,34 @@ absorption and a temporary step in one observer-frame band."""
 import numpy as np
 from lightcurvelynx.effects.effect_model import EffectModel
 
-LYMAN_ALPHA_AA = 1215.67
 BALMER_LIMIT_AA = 3646.0
 # Observer-frame wavelengths (Angstrom) seen by LSST u and not by g: u has more than 1% of its
 # peak throughput from 3275 to 4033 A, g from 3894 A (LSST throughputs 1.9).
 U_ONLY_WINDOW_AA = (3275.0, 3890.0)
 
 
-def _uv_mask(wavelengths, redshift, observer_frame_input, cutoff, observed_window):
-    """Wavelengths an effect changes: rest frame blueward of cutoff, or, with observed_window,
+def _uv_mask(wavelengths, redshift, observer_frame_input, observed_window):
+    """Wavelengths an effect changes: rest frame blueward of the Balmer limit, or, with observed_window,
     the rest-frame interval that redshifts into that observer-frame window (lo/(1+z), hi/(1+z)),
     which keeps the change inside one observed band at every redshift."""
     waves = np.asarray(wavelengths, dtype=float)
     scale = 1.0 + (redshift or 0.0)
     if observed_window is None:
-        return (waves / scale if observer_frame_input else waves) < cutoff
+        return (waves / scale if observer_frame_input else waves) < BALMER_LIMIT_AA
     observed = waves if observer_frame_input else waves * scale
     return (observed >= observed_window[0]) & (observed <= observed_window[1])
 
 
 class RestUVMagEffect(EffectModel):
-    """Change the flux blueward of a rest-frame cutoff (the Balmer limit by default) by delta_mag,
+    """Change the flux blueward of the rest-frame Balmer limit by delta_mag,
     optionally only during a window of rest-frame phases. With ``observed_window`` (e.g.
     U_ONLY_WINDOW_AA) the change instead covers the rest-frame wavelengths that land in that
     observer-frame window, so that only one band sees it whatever the redshift.
 
-    SED_new = SED_old * 10**(-0.4 * delta_mag) for rest-frame wavelength < cutoff and rest-frame
+    SED_new = SED_old * 10**(-0.4 * delta_mag) for rest-frame wavelength < 3646 A and rest-frame
     phase (days since t0) in [uv_phase_start, uv_phase_end]; unchanged otherwise. Negative
     delta_mag adds UV flux, positive removes it. The factor is a boxcar: constant in
-    wavelength below the cutoff and in time inside the window.
+    wavelength below the limit and in time inside the window.
 
     The effect is always defined in the rest frame. LightCurveLynx gives rest-frame effects
     rest-frame wavelengths and times, except for models that redshift internally (e.g. redback
@@ -43,12 +42,9 @@ class RestUVMagEffect(EffectModel):
     Parameters
     ----------
     uv_delta_mag : parameter
-        The magnitude change blueward of the cutoff.
+        The magnitude change.
     uv_phase_start, uv_phase_end : parameter, optional
         The rest-frame phase window in days relative to t0. Default: always on.
-    cutoff : float
-        Rest-frame cutoff wavelength in Angstroms, e.g. BALMER_LIMIT_AA (default)
-        or LYMAN_ALPHA_AA. Ignored with observed_window.
     observed_window : (float, float), optional
         Observer-frame wavelength interval (Angstrom) the change is confined to.
     observer_frame_input : bool
@@ -64,7 +60,6 @@ class RestUVMagEffect(EffectModel):
         *,
         uv_phase_start=-np.inf,
         uv_phase_end=np.inf,
-        cutoff=BALMER_LIMIT_AA,
         observed_window=None,
         observer_frame_input=False,
         **kwargs,
@@ -73,7 +68,6 @@ class RestUVMagEffect(EffectModel):
         self.add_effect_parameter("uv_delta_mag", uv_delta_mag)
         self.add_effect_parameter("uv_phase_start", uv_phase_start)
         self.add_effect_parameter("uv_phase_end", uv_phase_end)
-        self.cutoff = cutoff
         self.observed_window = observed_window
         self.observer_frame_input = observer_frame_input
 
@@ -92,7 +86,7 @@ class RestUVMagEffect(EffectModel):
         if uv_delta_mag is None:
             raise ValueError("uv_delta_mag must be provided")
         scale = 1.0 + (redshift or 0.0) if self.observer_frame_input else 1.0
-        in_band = _uv_mask(wavelengths, redshift, self.observer_frame_input, self.cutoff, self.observed_window)
+        in_band = _uv_mask(wavelengths, redshift, self.observer_frame_input, self.observed_window)
 
         if np.isfinite(uv_phase_start) or np.isfinite(uv_phase_end):
             if t0 is None:
@@ -112,7 +106,6 @@ def add_rest_uv_mag_effect(
     *,
     uv_phase_start=-np.inf,
     uv_phase_end=np.inf,
-    cutoff=BALMER_LIMIT_AA,
     observed_window=None,
 ):
     """Add a RestUVMagEffect to the model, choosing the input frame from the model."""
@@ -120,7 +113,6 @@ def add_rest_uv_mag_effect(
         uv_delta_mag,
         uv_phase_start=uv_phase_start,
         uv_phase_end=uv_phase_end,
-        cutoff=cutoff,
         observed_window=observed_window,
         observer_frame_input=not getattr(model, "apply_redshift", True),
     )
@@ -168,48 +160,20 @@ class MadauIGMEffect(EffectModel):
 
 
 class ObsBandStepEffect(EffectModel):
-    """A temporary step in one observer-frame band: band flux * 10**(-0.4 * delta_mag) while
-    the observer-frame time is within [step_start, step_start + step_duration] (MJD, days).
+    """A temporary step in one observer-frame band of a band-flux model (EzTaoX AGN): band flux
+    * 10**(-0.4 * delta_mag) while the observer-frame time is within [step_start, step_start +
+    step_duration] (MJD, days)."""
 
-    Meant for band-flux models such as EzTaoX AGN (apply_bandflux). For SED models, it applies
-    to observer-frame wavelengths inside [band_min_wave, band_max_wave] (default: LSST u).
-    """
-
-    def __init__(
-        self,
-        step_delta_mag,
-        step_start,
-        step_duration,
-        *,
-        band="u",
-        band_min_wave=3200.0,
-        band_max_wave=4000.0,
-        **kwargs,
-    ):
+    def __init__(self, step_delta_mag, step_start, step_duration, *, band, **kwargs):
         super().__init__(rest_frame=False, **kwargs)
         self.add_effect_parameter("step_delta_mag", step_delta_mag)
         self.add_effect_parameter("step_start", step_start)
         self.add_effect_parameter("step_duration", step_duration)
         self.band = band
-        self.band_min_wave = band_min_wave
-        self.band_max_wave = band_max_wave
-
-    @staticmethod
-    def _active(times, step_start, step_duration):
-        times = np.asarray(times, dtype=float)
-        return (times >= step_start) & (times <= step_start + step_duration)
-
-    def apply(self, flux_density, times=None, wavelengths=None, *, step_delta_mag, step_start, step_duration, **kwargs):
-        waves = np.asarray(wavelengths, dtype=float)
-        in_band = (waves >= self.band_min_wave) & (waves <= self.band_max_wave)
-        active = self._active(times, step_start, step_duration)
-        factor = np.where(active[:, None] & in_band[None, :], 10.0 ** (-0.4 * step_delta_mag), 1.0)
-        return flux_density * factor
 
     def apply_bandflux(
         self, bandfluxes, *, times=None, filters=None, step_delta_mag, step_start, step_duration, **kwargs
     ):
-        active = self._active(times, step_start, step_duration)
-        if filters is not None:
-            active = active & (np.asarray(filters) == self.band)
+        times = np.asarray(times, dtype=float)
+        active = (times >= step_start) & (times <= step_start + step_duration) & (np.asarray(filters) == self.band)
         return np.where(active, bandfluxes * 10.0 ** (-0.4 * step_delta_mag), bandfluxes)

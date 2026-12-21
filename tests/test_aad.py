@@ -1,13 +1,15 @@
 import numpy as np
+import pandas as pd
 import pytest
+from coniferest.aadforest import AADForest
+
+from crazy_u.aad import _forest, active_loop, leaf_indices, run_aad
+from crazy_u.detect import detection_features
 
 
 def test_feedback_finds_more_of_a_cluster():
     """A tight cluster at the edge of the normals: the forest alone puts some of it on top, and
     the expert's labels steer it to the rest."""
-    from coniferest.aadforest import AADForest
-
-    from crazy_u.aad import active_loop, leaf_indices
 
     rng = np.random.default_rng(0)
     x_normal = rng.normal(size=(5000, 2)).astype(np.float32)
@@ -16,7 +18,7 @@ def test_feedback_finds_more_of_a_cluster():
     is_anomaly = np.r_[np.zeros(len(x_normal), bool), np.ones(len(x_anomaly), bool)]
     blocks = [(leaf_indices(forest, x_normal), x_normal), (leaf_indices(forest, x_anomaly), x_anomaly)]
     expected_initial = forest.score_samples(np.concatenate([x_normal, x_anomaly]))
-    queried, initial, _ = active_loop(forest, blocks, is_anomaly, 100)
+    queried, initial, _ = active_loop(forest, blocks, is_anomaly, 100, known_x=np.empty((0, 2), np.float32))
     np.testing.assert_allclose(initial, expected_initial, rtol=1e-5)  # the leaf sums are the forest's scores
     assert len(set(queried.tolist())) == 100
     without = is_anomaly[np.argsort(initial)[:100]].sum()
@@ -25,26 +27,20 @@ def test_feedback_finds_more_of_a_cluster():
 
 
 def test_forest_file_round_trip(tmp_path):
-    from crazy_u.aad import _load_or_train_aad
-
     rng = np.random.default_rng(1)
     x = rng.normal(size=(1000, 3)).astype(np.float32)
     kwargs = dict(n_trees=10, n_subsamples=64, prior_influence=1.0, random_seed=0)
-    model = _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), **kwargs)
-    loaded = _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), **kwargs)  # from the file
+    model = _forest(tmp_path / "forest.pkl", x, np.zeros(3), False, **kwargs)
+    loaded = _forest(tmp_path / "forest.pkl", x, np.zeros(3), False, **kwargs)  # from the file
     np.testing.assert_array_equal(loaded["forest"].score_samples(x), model["forest"].score_samples(x))
     with pytest.raises(SystemExit, match="n_trees"):  # a stored forest with other settings
-        _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), **(kwargs | {"n_trees": 11}))
+        _forest(tmp_path / "forest.pkl", x, np.zeros(3), False, **(kwargs | {"n_trees": 11}))
     # Retraining (overwrite) with the same settings gives the same forest.
-    retrained = _load_or_train_aad(tmp_path / "forest.pkl", x, np.zeros(3), overwrite=True, **kwargs)
+    retrained = _forest(tmp_path / "forest.pkl", x, np.zeros(3), True, **kwargs)
     np.testing.assert_array_equal(retrained["forest"].score_samples(x), model["forest"].score_samples(x))
 
 
 def test_run_aad_writes_each_experiment_and_resumes(tmp_path):
-    import pandas as pd
-
-    from crazy_u.aad import run_aad
-    from crazy_u.detect import detection_features
 
     rng = np.random.default_rng(3)
     n_normal, n_odd = 2000, 200
@@ -81,9 +77,6 @@ def test_known_examples_steer_the_forest_to_a_hidden_cluster():
     """A cluster inside the normals is invisible to the forest and to the expert alone; a few
     known members plus the expert's normal labels lead the forest to it. (The known anomalies
     alone do not change the ranking: with only anomaly labels AAD's threshold absorbs them.)"""
-    from coniferest.aadforest import AADForest
-
-    from crazy_u.aad import active_loop, leaf_indices
 
     rng = np.random.default_rng(5)
     x_normal = rng.normal(size=(5000, 2)).astype(np.float32)
@@ -91,11 +84,11 @@ def test_known_examples_steer_the_forest_to_a_hidden_cluster():
     x_anomaly, known_x = cluster[:50], cluster[50:]
     is_anomaly = np.r_[np.zeros(len(x_normal), bool), np.ones(len(x_anomaly), bool)]
     found = {}
-    for known in (None, known_x):
+    for known in (np.empty((0, 2), np.float32), known_x):
         forest = AADForest(n_trees=100, n_subsamples=256, random_seed=0, n_jobs=1, prior_influence=1.0).fit(x_normal)
         blocks = [(leaf_indices(forest, x_normal), x_normal), (leaf_indices(forest, x_anomaly), x_anomaly)]
         queried, initial, _ = active_loop(forest, blocks, is_anomaly, 50, known_x=known)
-        found[known is None] = is_anomaly[queried].sum()
+        found[len(known) == 0] = is_anomaly[queried].sum()
     assert is_anomaly[np.argsort(initial)[:50]].sum() <= 2
     assert found[True] <= 2  # no examples: the expert never meets the cluster
     assert found[False] >= 15

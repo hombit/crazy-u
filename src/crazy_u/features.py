@@ -26,7 +26,6 @@ physics seen through different cadences rather than the cadences themselves.
 
 import json
 import logging
-import os
 from pathlib import Path
 
 import light_curve as licu
@@ -36,11 +35,9 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-logger = logging.getLogger(__name__)
+from crazy_u.manifest import atomic_path
 
-# Ceres (light-curve's Bazin fits) logs every failed fit to stderr through glog; failed fits
-# are expected (NaN features), so silence it. Must be set before light_curve is imported.
-os.environ.setdefault("GLOG_minloglevel", "3")
+logger = logging.getLogger(__name__)
 
 # Modules whose code determines the feature outputs: their hash goes into the manifest.
 FEATURE_MODULES = ("features",)
@@ -78,18 +75,12 @@ def _color_names():
 
 
 def _bazin_derived_names():
-    u, r = "u", "r"
-    return [f"bazin_dt0_{u}_{r}", f"bazin_color_{u}_{r}"]
+    return ["bazin_dt0_u_r", "bazin_color_u_r"]
 
 
 def feature_names():
     """Names of the feature columns, in output order."""
-    return [
-        *_band_extractor().names,
-        *_color_names(),
-        *_bazin_extractor().names,
-        *_bazin_derived_names(),
-    ]
+    return _band_extractor().names + _color_names() + _bazin_extractor().names + _bazin_derived_names()
 
 
 def _per_band_stats(nf):
@@ -139,7 +130,7 @@ def _bazin_derived(bazin, names):
     return np.stack([dt0, color], axis=1)
 
 
-def extract_features(nf, n_jobs=1):
+def extract_features(nf, n_jobs):
     """Features of light curves: (n_objects, n_features) float32 and a dict of meta columns.
 
     Parameters
@@ -173,10 +164,10 @@ def output_schema():
         ("model", pa.string()),
         ("opsim", pa.string()),
         ("is_uv_anomaly", pa.bool_()),
-        *((f"meta_n_{kind}_{band}", pa.int32()) for kind in ("obs", "det") for band in BANDS),
-        *((name, pa.float32()) for name in feature_names()),
     ]
-    return pa.schema(fields)
+    meta = [(f"meta_n_{kind}_{band}", pa.int32()) for kind in ("obs", "det") for band in BANDS]
+    features = [(name, pa.float32()) for name in feature_names()]
+    return pa.schema(fields + meta + features)
 
 
 def chunk_features(sim_path, seed, n_jobs=-1):
@@ -185,7 +176,7 @@ def chunk_features(sim_path, seed, n_jobs=-1):
     Observations with null or NaN values are dropped, and objects without any left (never
     observed, or only invalid points) are skipped.
     """
-    sim = npd.read_parquet(sim_path, columns=[*ID_COLUMNS, "lightcurve"])
+    sim = npd.read_parquet(sim_path, columns=list(ID_COLUMNS) + ["lightcurve"])
     # nested-pandas makes light curves emptied by dropna null, so the second dropna skips them.
     sim = sim.dropna(subset=[f"lightcurve.{name}" for name in ("mjd", "filter", "flux", "fluxerr")])
     sim = sim.dropna(subset="lightcurve")
@@ -201,30 +192,25 @@ def chunk_features(sim_path, seed, n_jobs=-1):
 def write_run_features(sim_dir, path, seed, manifest, n_jobs=-1):
     """Features of all simulation chunks of one run into one parquet file, a row group per model.
 
-    sim_dir is the run's light-curve directory <root>/<opsim>/seed<N> (crazy_u.tasks.run_dir).
-    The file is written to a temporary name and renamed when complete.
+    sim_dir is the run's light-curve directory <root>/<opsim>/seed<N> (crazy_u.simulation.run_dir).
     """
     sim_dir, path = Path(sim_dir), Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     schema = output_schema().with_metadata({MANIFEST_KEY: json.dumps(manifest, sort_keys=True)})
     n_objects = n_rows = 0
-    with pq.ParquetWriter(tmp, schema) as writer:
+    with atomic_path(path) as tmp, pq.ParquetWriter(tmp, schema) as writer:
         for model_dir in sorted(p for p in sim_dir.iterdir() if p.is_dir()):
             tables = []
             for sim_path in sorted(model_dir.glob("chunk-*.parquet")):
                 n_objects += pq.ParquetFile(sim_path).metadata.num_rows
                 tables.append(chunk_features(sim_path, seed, n_jobs=n_jobs))
-            table = pa.concat_tables(tables) if tables else schema.empty_table()
+            table = pa.concat_tables(tables)
             writer.write_table(table.replace_schema_metadata(schema.metadata), row_group_size=max(len(table), 1))
             n_rows += len(table)
             logger.info(f"{path}: {model_dir.name}, {len(table)} objects")
-    tmp.rename(path)
     logger.info(f"Wrote features of {n_rows} of {n_objects} simulated objects (the observed ones) to {path}")
     return path
 
 
 def read_manifest(path):
-    """The manifest stored in a feature file's metadata, or None."""
-    metadata = pq.read_schema(path).metadata or {}
-    return json.loads(metadata[MANIFEST_KEY]) if MANIFEST_KEY in metadata else None
+    """The manifest stored in a feature file's metadata."""
+    return json.loads(pq.read_schema(path).metadata[MANIFEST_KEY])

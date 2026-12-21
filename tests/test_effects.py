@@ -1,11 +1,14 @@
 import numpy as np
 import pytest
 from lightcurvelynx.models.basic_models import ConstantSEDModel
+from lightcurvelynx.models.redback_models import RedbackWrapperModel
 
 from crazy_u.effects import (
     BALMER_LIMIT_AA,
-    LYMAN_ALPHA_AA,
+    LYMAN_LIMIT_AA,
     U_ONLY_WINDOW_AA,
+    MadauIGMEffect,
+    ObsBandStepEffect,
     RestUVMagEffect,
     add_rest_uv_mag_effect,
 )
@@ -13,27 +16,27 @@ from crazy_u.effects import (
 
 def test_apply_rest_and_observed_frames():
     flux = np.ones((2, 3))
-    waves = np.array([1000.0, 3000.0, 4000.0])
+    waves = np.array([3000.0, 4000.0, 12000.0])
 
-    rest = RestUVMagEffect(-1.0, cutoff=LYMAN_ALPHA_AA)
+    rest = RestUVMagEffect(-1.0)
     out = rest.apply(flux, wavelengths=waves, uv_delta_mag=-1.0, redshift=2.0)
     np.testing.assert_allclose(out, [[10**0.4, 1, 1]] * 2)
 
-    # z=2: 3000 A observed is 1000 A rest (changed), 4000 A observed is 1333 A rest (not).
-    obs = RestUVMagEffect(-1.0, cutoff=LYMAN_ALPHA_AA, observer_frame_input=True)
+    # z=2: 4000 A observed is 1333 A rest (changed), 12000 A observed is 4000 A rest (not).
+    obs = RestUVMagEffect(-1.0, observer_frame_input=True)
     out = obs.apply(flux, wavelengths=waves, uv_delta_mag=-1.0, redshift=2.0)
     np.testing.assert_allclose(out, [[10**0.4, 10**0.4, 1]] * 2)
 
 
 @pytest.mark.parametrize("delta_mag", [-1.5, 2.0])
 def test_redshifted_native_model(delta_mag):
-    """For a model redshifted by LightCurveLynx, the cutoff lands at (1+z) Lyman alpha observed."""
+    """For a model redshifted by LightCurveLynx, the change ends at (1+z) times the Balmer limit observed."""
     z = 2.0
     kwargs = dict(brightness=100.0, t0=0.0, ra=0.0, dec=0.0, redshift=z, node_label="src")
     plain = ConstantSEDModel(**kwargs)
-    modified = add_rest_uv_mag_effect(ConstantSEDModel(**kwargs), delta_mag, cutoff=LYMAN_ALPHA_AA)
+    modified = add_rest_uv_mag_effect(ConstantSEDModel(**kwargs), delta_mag)
 
-    edge = (1 + z) * LYMAN_ALPHA_AA
+    edge = (1 + z) * BALMER_LIMIT_AA
     waves = np.array([edge - 100.0, edge + 100.0])
     times = np.array([1.0, 2.0])
     ratio = modified.evaluate_sed(times, waves) / plain.evaluate_sed(times, waves)
@@ -41,8 +44,6 @@ def test_redshifted_native_model(delta_mag):
 
 
 def test_madau_igm():
-    from crazy_u.effects import LYMAN_LIMIT_AA, MadauIGMEffect
-
     z = 3.0
     waves = np.array([LYMAN_LIMIT_AA * (1 + z) - 10, 4200.0, 1300.0 * (1 + z), 6000.0])
     trans = MadauIGMEffect.transmission(waves, z)
@@ -64,10 +65,10 @@ def test_madau_igm():
 
 def test_phase_window():
     flux = np.ones((4, 2))
-    waves = np.array([3000.0, 6000.0])  # observed; z=2 -> 1000 and 2000 A rest
+    waves = np.array([3000.0, 12000.0])  # observed; z=2 -> 1000 and 4000 A rest
     t0, z = 100.0, 2.0
     times = t0 + (1 + z) * np.array([-1.0, 0.5, 2.0, 5.0])  # rest phases -1, 0.5, 2, 5
-    effect = RestUVMagEffect(-1.0, cutoff=LYMAN_ALPHA_AA, observer_frame_input=True)
+    effect = RestUVMagEffect(-1.0, observer_frame_input=True)
     out = effect.apply(
         flux,
         times=times,
@@ -87,9 +88,7 @@ def test_phase_window_native_model():
     z = 1.0
     kwargs = dict(brightness=100.0, t0=0.0, ra=0.0, dec=0.0, redshift=z, node_label="src")
     plain = ConstantSEDModel(**kwargs)
-    modified = add_rest_uv_mag_effect(
-        ConstantSEDModel(**kwargs), -2.0, uv_phase_start=0.0, uv_phase_end=3.0, cutoff=LYMAN_ALPHA_AA
-    )
+    modified = add_rest_uv_mag_effect(ConstantSEDModel(**kwargs), -2.0, uv_phase_start=0.0, uv_phase_end=3.0)
     times = np.array([-1.0, 1.0, 5.0, 7.0])  # observed; rest phases -0.5, 0.5, 2.5, 3.5
     waves = np.array([2000.0])  # 1000 A rest
     ratio = modified.evaluate_sed(times, waves) / plain.evaluate_sed(times, waves)
@@ -98,8 +97,6 @@ def test_phase_window_native_model():
 
 def test_redback_model_observer_frame_input():
     """Redback redshifts internally, so the effect converts observed wavelengths and times itself."""
-    from lightcurvelynx.models.redback_models import RedbackWrapperModel
-
     z, t0 = 1.0, 60000.0
 
     def make():
@@ -122,31 +119,18 @@ def test_redback_model_observer_frame_input():
         )
 
     plain = make()
-    modified = add_rest_uv_mag_effect(make(), -1.0, uv_phase_start=2.0, uv_phase_end=10.0, cutoff=LYMAN_ALPHA_AA)
+    modified = add_rest_uv_mag_effect(make(), -1.0, uv_phase_start=2.0, uv_phase_end=10.0)
     assert modified.apply_redshift is False
 
-    edge = (1 + z) * LYMAN_ALPHA_AA  # 2431 A observed
+    edge = (1 + z) * BALMER_LIMIT_AA  # 7292 A observed
     waves = np.array([edge - 200.0, edge + 200.0])
     times = t0 + (1 + z) * np.array([1.0, 5.0, 20.0])  # rest phases 1, 5, 20 days
     ratio = modified.evaluate_sed(times, waves) / plain.evaluate_sed(times, waves)
     np.testing.assert_allclose(ratio, [[1, 1], [10**0.4, 1], [1, 1]], rtol=1e-6)
 
 
-def test_default_cutoff_is_balmer():
-    z = 0.2
-    kwargs = dict(brightness=100.0, t0=0.0, ra=0.0, dec=0.0, redshift=z, node_label="src")
-    plain = ConstantSEDModel(**kwargs)
-    modified = add_rest_uv_mag_effect(ConstantSEDModel(**kwargs), -1.0)
-    edge = (1 + z) * BALMER_LIMIT_AA  # 4375 A observed
-    waves = np.array([3700.0, edge - 50.0, edge + 50.0])
-    ratio = modified.evaluate_sed(np.array([1.0]), waves) / plain.evaluate_sed(np.array([1.0]), waves)
-    np.testing.assert_allclose(ratio[0], [10**0.4, 10**0.4, 1.0])
-
-
 def test_band_step():
-    from crazy_u.effects import ObsBandStepEffect
-
-    effect = ObsBandStepEffect(-1.0, 100.0, 50.0)
+    effect = ObsBandStepEffect(-1.0, 100.0, 50.0, band="u")
     times = np.array([90.0, 120.0, 120.0, 200.0])
     filters = np.array(["u", "u", "g", "u"])
     out = effect.apply_bandflux(

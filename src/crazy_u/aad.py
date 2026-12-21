@@ -48,7 +48,6 @@ from crazy_u.detect import (
     SCORE_ID_COLUMNS,
     TOP_K,
     anomaly_classes,
-    atomic_path,
     detection_features,
     fill_nan,
     list_opsims,
@@ -58,7 +57,7 @@ from crazy_u.detect import (
     top_metric,
     write_parquet,
 )
-from crazy_u.manifest import code_hash, environment
+from crazy_u.manifest import atomic_path, code_hash, environment
 
 logger = logging.getLogger(__name__)
 
@@ -110,12 +109,12 @@ def leaf_indices(forest, x):
     return leaves.astype(np.uint16 if leaves.max() < 2**16 else np.uint32)
 
 
-def active_loop(forest, blocks, is_anomaly, n_queries, label=None, log_every=100, known_x=None):
+def active_loop(forest, blocks, is_anomaly, n_queries, known_x, label=None):
     """Simulated expert session on a pool made of blocks: (leaves, x) pairs, concatenated in
     order, x NaN-filled; kept apart so that the large normal block is shared, not copied.
 
-    known_x: rows (NaN-filled) of anomalies known in advance, outside the pool: the forest is
-    fitted to them before the first query, and they stay among the labels.
+    known_x: rows (NaN-filled) of anomalies known in advance, outside the pool (possibly none):
+    the forest is fitted to them before the first query, and they stay among the labels.
 
     forest is modified (copy it first). Returns (queried pool indices, initial scores, scores
     after the known anomalies alone): the scores of the forest before any label, and after the
@@ -133,9 +132,7 @@ def active_loop(forest, blocks, is_anomaly, n_queries, label=None, log_every=100
         return np.stack([blocks[b][1][i - starts[b]] for b, i in zip(block, indices)])
 
     initial = pool_scores()
-    if known_x is None or len(known_x) == 0:
-        known_x = np.empty((0, blocks[0][1].shape[1]), dtype=blocks[0][1].dtype)
-    else:
+    if len(known_x):
         forest.fit_known(known_x, known_x, np.full(len(known_x), Label.ANOMALY))
     with_examples = pool_scores()
     scores = with_examples.copy()
@@ -152,7 +149,7 @@ def active_loop(forest, blocks, is_anomaly, n_queries, label=None, log_every=100
         # objects stand in for the pool.
         forest.fit_known(known, known, labels)
         scores = pool_scores()
-        if label is not None and step % log_every == 0:
+        if label is not None and step % 100 == 0:
             logger.info(
                 f"{label}: {step} queries, {is_anomaly[queried].sum()} anomalies found, "
                 f"{time.perf_counter() - start:.0f} s"
@@ -236,7 +233,7 @@ def run_aad(
         "random_seed": random_seed,
         "features": detection_features(),
         "nan": "median of the normal objects",
-        "code_hash": code_hash((*DETECT_MODULES, "aad")),
+        "code_hash": code_hash(DETECT_MODULES + ("aad",)),
     } | environment(("coniferest", "numpy"))
     paths = []
     for opsim in list_opsims(features_dir, opsims):
@@ -251,15 +248,15 @@ def run_aad(
         fill = nan_fill_values(x[normal_index])
         x = fill_nan(x, fill)
         forests = [
-            _load_or_train_aad(
+            _forest(
                 path.parent / "forests" / f"repeat{repeat}.pkl",
                 x[normal_index],
                 fill,
+                overwrite,
                 n_trees=n_trees,
                 n_subsamples=n_subsamples,
                 prior_influence=prior_influence,
                 random_seed=int(np.random.SeedSequence([random_seed, repeat]).generate_state(1)[0]),
-                overwrite=overwrite,
             )
             for repeat in range(n_repeats)
         ]
@@ -273,6 +270,8 @@ def run_aad(
             n_known=n_known,
             random_seed=random_seed,
         )
+        if not experiments:
+            raise ValueError(f"no anomaly class in {opsim} matches {classes}")
         _run_experiments(
             opsim, forests, x, normal_index, experiments, n_queries=n_queries, n_jobs=n_jobs, overwrite=overwrite
         )
@@ -311,8 +310,6 @@ def _draw_experiments(frame, opsim, experiments_dir, *, classes, n_repeats, n_an
 def _run_experiments(opsim, forests, x, normal_index, experiments, *, n_queries, n_jobs, overwrite):
     """Run the experiments whose file does not exist yet, in parallel (one file each, written
     when it finishes: a stopped run resumes where it was; overwrite deletes the old files)."""
-    if not experiments:
-        return
     experiments_dir = experiments[0].path.parent
     if overwrite and experiments_dir.exists():
         for old in experiments_dir.glob("*.npz"):
@@ -373,7 +370,7 @@ def _collect_results(frame, normal_index, experiments):
     return rows, pd.concat(queries, ignore_index=True)
 
 
-def _load_or_train_aad(path, x_normal, fill, overwrite=False, **settings):
+def _forest(path, x_normal, fill, overwrite, **settings):
     """The AADForest pickled at path, or a new one trained on x_normal (see detect.load_or_train)."""
     return load_or_train(
         path,

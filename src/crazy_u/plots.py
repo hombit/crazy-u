@@ -20,10 +20,6 @@ CLASS_LABELS = {
 }
 
 
-def _short_opsim(name):
-    return name.removesuffix("_10yrs").removesuffix("_v5.3.7")
-
-
 def recall_with_spread(results_dir, metric, baseline=None):
     """(value, sigma) frames of a recall-type metric (higher is better) of classifier results:
     one row per anomaly class, one column per OpSim, baseline first.
@@ -52,46 +48,35 @@ def recall_with_spread(results_dir, metric, baseline=None):
     return value, sigma
 
 
-PAPER_WIDTH_IN = 7.1  # AASTeX 7 text width (513 pt): figures are drawn at their printed size
+PAPER_WIDTH_IN = 7.1  # AASTeX 7 text width (513 pt): the figure is drawn at its printed size
+FONTSIZE = 10
 
 
-def plot_recall(
-    results_dir,
-    path,
-    metric="recall_at_0.001_normals",
-    baseline=None,
-    xlabel="recall at 0.1%",
-    width=PAPER_WIDTH_IN,
-    fontsize=10,
-):
-    """Dot plot of a recall-type metric, drawn at its printed width: one row per anomaly class;
-    the first panel is the baseline value, each further panel OpSim - baseline (positive: more
-    of the class found). Bars are +-1 sigma; markers are filled where a difference exceeds 2 sigma."""
-    value, sigma = recall_with_spread(results_dir, metric, baseline)
+def plot_recall(results_dir, path, baseline=None):
+    """Dot plot of the recall at 0.1% of the ordinary objects, drawn at its printed width: one
+    row per anomaly class; the first panel is the baseline value, each further panel OpSim -
+    baseline (positive: more of the class found). Bars are +-1 sigma; markers are filled where
+    a difference exceeds 2 sigma."""
+    value, sigma = recall_with_spread(results_dir, "recall_at_0.001_normals", baseline)
     opsims = list(value.columns)
     classes = sorted(value.index, key=lambda c: value.loc[c, opsims[0]])
     style = {
         "font.family": "serif",
         "font.serif": ["STIXGeneral", "Times New Roman", "DejaVu Serif"],
         "mathtext.fontset": "stix",
-        "font.size": fontsize,
-        "axes.labelsize": fontsize,
-        "axes.titlesize": fontsize,
-        "xtick.labelsize": fontsize,
-        "ytick.labelsize": fontsize,
+        "font.size": FONTSIZE,
+        "axes.labelsize": FONTSIZE,
+        "axes.titlesize": FONTSIZE,
+        "xtick.labelsize": FONTSIZE,
+        "ytick.labelsize": FONTSIZE,
         "axes.linewidth": 0.8,
         "xtick.direction": "in",
         "ytick.direction": "in",
         "xtick.top": True,
         "ytick.right": True,
-        "text.color": "black",
-        "axes.labelcolor": "black",
-        "xtick.color": "black",
-        "ytick.color": "black",
-        "axes.edgecolor": "black",
     }
     with mpl.rc_context(style):
-        fig = Figure(figsize=(width, 0.3 * len(classes) + 1.0))
+        fig = Figure(figsize=(PAPER_WIDTH_IN, 0.3 * len(classes) + 1.0))
         axes = fig.subplots(
             1, len(opsims), sharey=True, gridspec_kw={"wspace": 0.06, "width_ratios": [1.15] + [1] * (len(opsims) - 1)}
         )
@@ -114,7 +99,8 @@ def plot_recall(
                     zorder=3,
                 )
             ax.axvline(0, color="black", linewidth=0.6, linestyle="--", zorder=0)
-            ax.set_title("baseline" if c == 0 else _short_opsim(opsim).replace("_timing_bands", ""), pad=4)
+            short = opsim.removesuffix("_10yrs").removesuffix("_v5.3.7").replace("_timing_bands", "")
+            ax.set_title("baseline" if c == 0 else short, pad=4)
             ax.set_ylim(-0.6, len(classes) - 0.4)
             ax.tick_params(axis="y", length=0)
         lim = float(np.nanmax(np.abs(value.iloc[:, 1:].to_numpy(float)) + sigma.iloc[:, 1:].to_numpy(float))) * 1.15
@@ -125,7 +111,7 @@ def plot_recall(
             ax.set_xlabel(r"$\Delta$ recall")
         axes[0].set_xlim(-0.04, 0.8)
         axes[0].set_xticks([0.0, 0.2, 0.4, 0.6])
-        axes[0].set_xlabel(xlabel)
+        axes[0].set_xlabel("recall at 0.1%")
         axes[0].set_yticks(y)
         axes[0].set_yticklabels([CLASS_LABELS.get(c, c) for c in classes])
         path = Path(path)
