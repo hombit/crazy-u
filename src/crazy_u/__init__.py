@@ -1,1 +1,1 @@
-"""Simulations of UV/u-band-weird transients and variables on Rubin OpSims."""
+"""Simulations of rare transients and variables with distinctive u-band light curves on Rubin OpSims."""

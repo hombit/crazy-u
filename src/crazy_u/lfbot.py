@@ -1,19 +1,14 @@
-"""Local fix for the LightCurveLynx LFBOT model.
+"""A faster LightCurveLynx LFBOTModel (Metzger 2022 WR-BH merger).
 
-lightcurvelynx 0.8.3 LFBOTModel.compute_sed scales each blackbody by pi * (R * cm^2) / d^2,
-i.e. by R instead of R^2, making LFBOTs ~10^14 times (~36 mag) too faint (peak M ~ +16
-instead of ~ -20). This subclass uses R^2. Remove once fixed upstream.
-
-It also fixes the start of the energy ODE: LFBOTModel._fbot_luminosity integrates from the
-first requested time with zero thermal energy, so the light curve depended on when the first
-observation happened (starting at 10 d instead of 0.01 d made it up to ~6 mag fainter at
-20-40 d). Here the integration always starts at _ODE_START_S after t0.
-
-Speed: the parent solves the ODE on every compute_sed call, i.e. once per band, with a
+The parent solves the energy ODE on every compute_sed call, i.e. once per band, with a
 right-hand side that re-reads the graph state and astropy constants at every step (~1 s per
-light curve). Here the ODE (same equations, Metzger 2022) is solved once per object on a fixed
-time range with plain-float constants, and its dense solution is cached for the other bands.
-It agrees with the parent's solution to ~1e-8 (tests/test_models.py).
+light curve). Here the same ODE is solved once per object, from 0.5 * _ODE_START_S after t0,
+with plain-float constants, and its dense solution is cached for the other bands. It matches
+the parent's solver (tests/test_models.py).
+
+The subclass was first written to fix two bugs of lightcurvelynx 0.8.3: the SED scaled by R
+instead of R^2 (LFBOTs ~36 mag too faint), and the ODE starting from zero energy at the first
+requested time. lightcurvelynx 0.8.4, the version in uv.lock, fixes both.
 """
 
 import numpy as np
@@ -23,8 +18,6 @@ from lightcurvelynx.astro_utils.black_body import eval_blackbody_aa_k
 from lightcurvelynx.models.lfbot_model import LFBOTModel
 
 _ODE_START_S = 10.0  # rest-frame seconds after t0; the engine output before that is negligible
-
-
 _ODE_END_S = 4000.0 * 86400.0  # rest-frame; extended if later times are requested
 _CACHE_SIZE = 8
 
@@ -74,6 +67,8 @@ def _rhs_factory(p):
 
 
 class FixedLFBOTModel(LFBOTModel):
+    """LFBOTModel with the ODE solved once per object and cached (see the module docstring)."""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._ode_cache = {}

@@ -1,7 +1,7 @@
 [project]
 name = "crazy-u"
 version = "0.1.0"
-description = "Simulate UV/u-band-weird transients and variables on Rubin OpSims with LightCurveLynx"
+description = "Simulate rare transients and variables with distinctive u-band light curves on Rubin OpSims with LightCurveLynx"
 requires-python = ">=3.11,<3.13"  # eztaox needs jax 0.4.31: Python < 3.13
 dependencies = [
     "lightcurvelynx",

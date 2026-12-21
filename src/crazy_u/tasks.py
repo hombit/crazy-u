@@ -8,20 +8,21 @@ OpSim is the top level because every analysis compares OpSims; runs with differe
 are complementary samples of the same populations, and each <opsim>/seed<N> directory
 (``run_dir``) is one run with its own manifest.
 
-Every file carries explicit ``model``, ``is_uv_anomaly`` (True for the UV-modified "*"
-populations), ``opsim``, ``chunk`` and ``object_id`` (unique within model and OpSim)
-columns, so all outputs can be concatenated or read as one dataset.
+Every file carries explicit ``model``, ``is_uv_anomaly`` (True for the rare populations),
+``opsim``, ``chunk`` and ``object_id`` (unique within model and OpSim) columns, so all outputs
+can be concatenated or read as one dataset.
 Seeds come from a SeedSequence keyed by (base_seed, model, opsim, chunk): results do not
 depend on how tasks are scheduled, and re-running a single task reproduces it exactly.
 
-Paired twins (``pair_twins``): a "*" twin with as many objects as its parent uses the parent's
-chunk size and samples its parameters with the parent chunk's seed, so that object i of twin
-chunk k is object i of parent chunk k with the UV change (same redshift, t0, position and
-physics); its noise comes from its own seed, independent of the parent's.
+Paired twins (``pair_twins``): a twin with as many objects as its parent uses the parent's
+chunk size and samples its parameters with the parent chunk's seed. Its noise comes from its
+own seed. For twins built on the parent's model (sn_ia_salt3_early_uv, tde_uv, slsn_uv, clagn),
+object i of twin chunk k is then object i of parent chunk k with the UV change: same redshift,
+t0, position and physics. The other twins (sn_ii_shock_cooling, unnova, ldwarf_flare) are
+other models and only share the seed.
 
-Tasks of every stage (this module's simulation tasks, crazy_u.features' feature tasks) share
-one interface, which crazy_u.runner relies on: a picklable object with ``label`` (for logs),
-``output_path`` and ``run(overwrite=False) -> output_path``, which skips finished outputs.
+crazy_u.runner needs a task to be picklable, with ``label`` (for logs), ``output_path`` and
+``run(overwrite=False) -> output_path``, which skips finished outputs.
 """
 
 import hashlib
@@ -86,6 +87,7 @@ class Task:
 
     @property
     def seed(self):
+        """Seed of the noise, and of the parameters unless the task is a paired twin."""
         return self._seed(self.model)
 
     @property

@@ -1,4 +1,4 @@
-"""Registry of the simulated models: ordinary classes and their UV-modified ("*") twins.
+"""Registry of the simulated models: ordinary populations and their rare twins.
 
 A model is registered as a factory ``factory(survey) -> lightcurvelynx model``; the UV changes
 of the twins are keyword parameters whose defaults are the values simulated. Factories run
@@ -6,15 +6,16 @@ inside the worker, so nothing heavy is pickled; they get the SurveyInfo to draw 
 survey span and (RA, Dec) within its footprint. Each registration also records:
 
 * ``rate_class``: the class in crazy_u.rates whose redshift distribution it uses;
-* ``twin_of``: the parent of a "*" twin, whose count it takes a fraction of (see cli.resolve_counts);
-* ``is_uv_anomaly``: whether the population is a UV anomaly ("*"), written to every output row;
-  True for all twins;
+* ``twin_of``: the parent model of a twin (a rare population). It sets the twin's default count
+  (cli.resolve_counts) and its pairing (tasks.make_tasks);
+* ``is_uv_anomaly``: True for the rare populations (default: for the twins), written to every
+  output row;
 * ``simulate_kwargs``: model-specific simulate_lightcurves arguments (time windows).
 
 Counts are not modelled here: they come from the run config.
 
-Population priors (PRIORS) are not tuned to observations: the samples are built to compare
-cadences, not to predict counts.
+Population priors (PRIORS) are literature-motivated ranges, not fits to observed populations:
+the samples are built to compare cadences, not to predict counts.
 
 Sign convention: "+X u" (X mag brighter in the UV) is uv_delta_mag = -X.
 """
@@ -41,7 +42,7 @@ MODELS: dict[str, ModelSpec] = {}
 def register_model(name, *, rate_class=None, twin_of=None, is_uv_anomaly=None, **simulate_kwargs):
     """Decorator registering a model factory.
 
-    ``twin_of`` marks a "*" twin of another model; ``is_uv_anomaly`` defaults to whether it is one.
+    ``twin_of`` names the parent of a twin; ``is_uv_anomaly`` defaults to whether it is one.
     """
 
     def decorator(factory):
@@ -81,7 +82,7 @@ def get_model(name):
 
 
 # --------------------------------------------------------------------------------------
-# Placeholder population priors: (distribution, kwargs) for NumpyRandomFunc, or constants.
+# Population priors: (distribution, kwargs) for NumpyRandomFunc, or constants.
 # Redback's own default priors are fitting ranges, not populations: they give e.g.
 # SNe Ia at M ~ -13, so every redback model below overrides the key parameters here.
 # --------------------------------------------------------------------------------------
@@ -185,6 +186,7 @@ def _priors(name):
 
 
 def _t0_sampler(survey, before=0.0):
+    """t0 (MJD) uniform from `before` days before the first visit to the last visit."""
     from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 
     times = np.asarray(survey.obstable["time"])
@@ -255,6 +257,7 @@ def constant(survey):
 # SNe Ia
 # --------------------------------------------------------------------------------------
 def _salt3(survey):
+    """SALT3 SN Ia with Planck18 distances (Tripp relation): the SN Ia and its twin share it."""
     from astropy.cosmology import Planck18
     from lightcurvelynx.astro_utils.snia_utils import DistModFromRedshift, X0FromDistMod
     from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
@@ -304,7 +307,7 @@ def sn_ia_salt3(survey):
 @register_model("sn_ia_salt3_early_uv", rate_class="sn_ia", twin_of="sn_ia_salt3", obs_time_window_offset=_IA_WINDOW)
 def sn_ia_salt3_early_uv(survey, *, uv_delta_mag=-2.0, uv_phase_start=-18.0, uv_phase_end=-15.0,
                          observed_window="u"):
-    """* SN Ia, SALT3 +2u at rest -18 to -15 d from B max (about the first 3 d after explosion).
+    """SN Ia, SALT3 +2u at rest -18 to -15 d from B max (about the first 3 d after explosion).
 
     The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA)."""
     from crazy_u.effects import add_rest_uv_mag_effect
@@ -366,14 +369,14 @@ def sn_ii(survey):
 
 @register_model("sn_ii_shock_cooling", rate_class="sn_ii", twin_of="sn_ii", obs_time_window_offset=(1e-3, 250.0))
 def sn_ii_shock_cooling(survey):
-    """* SN II with RSG shock cooling (redback Sapir & Waxman + Arnett)."""
+    """SN II with RSG shock cooling (redback Sapir & Waxman + Arnett)."""
     return _redback(survey, source="shockcooling_sapirwaxman_and_arnett", rate_class="sn_ii", label="shock_cooling",
                     t0_before=30.0)
 
 
 @register_model("unnova", rate_class="unnova", twin_of="sn_ii", obs_time_window_offset=(1e-3, 400.0))
 def unnova(survey, *, uv_delta_mag=1.0, uv_phase_start=10.0, uv_phase_end=365.0):
-    """* Failed SN: weak breakout (Piro 2013 scale), -1u at rest 10-365 d."""
+    """Failed SN: weak breakout (Piro 2013 scale), -1u at rest 10-365 d."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
     model = _redback(survey, source="shock_cooling", rate_class="unnova", priors="unnova_shock_cooling",
@@ -387,7 +390,7 @@ def unnova(survey, *, uv_delta_mag=1.0, uv_phase_start=10.0, uv_phase_end=365.0)
 # The LFBOT model is undefined for t <= t0, so windows start just after t0.
 @register_model("lfbot", rate_class="lfbot", obs_time_window_offset=(1e-3, 200.0))
 def lfbot(survey):
-    """LFBOT, Metzger (2022) WR-BH merger model (with the local R^2 flux fix)."""
+    """LFBOT, Metzger (2022) WR-BH merger model (crazy_u.lfbot: a faster ODE solve)."""
     from astropy.cosmology import Planck18
 
     from crazy_u.lfbot import FixedLFBOTModel
@@ -409,6 +412,8 @@ def lfbot(survey):
 # Stellar flares
 # --------------------------------------------------------------------------------------
 def _flare(survey, *, temp, radius_rsun, amplitude, distance_pc, label):
+    """A stellar flare (MDwarfFlareModel) on a star with uniform temp (K), radius (Rsun) and
+    distance (pc), and a lognormal amplitude (median, sigma of ln)."""
     from astropy import units as u
     from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
     from lightcurvelynx.models.mdwarf_flare_model import MDwarfFlareModel, MDwarfSamplerKowalski2013
@@ -441,7 +446,7 @@ def mdwarf_flare(survey):
 
 @register_model("ldwarf_flare", twin_of="mdwarf_flare", obs_time_window_offset=(-1.0, 1.0), drop_empty_rows=True)
 def ldwarf_flare(survey):
-    """* L-dwarf flare: cooler, smaller star and a larger amplitude prior."""
+    """L-dwarf flare: cooler, smaller star and a larger amplitude prior."""
     return _flare(survey, temp=(1800.0, 2400.0), radius_rsun=(0.08, 0.12), amplitude=(3.0, 1.5),
                   distance_pc=(5.0, 200.0), label="ldwarf")
 
@@ -465,7 +470,7 @@ def tde(survey):
 
 @register_model("tde_uv", rate_class="tde", twin_of="tde", obs_time_window_offset=_TDE_WINDOW)
 def tde_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=0.0, uv_phase_end=220.0, observed_window="u"):
-    """* TDE +1u over the whole flare (rest 0-220 d from disruption, ~ -20 to +200 d from peak).
+    """TDE +1u over the whole flare (rest 0-220 d from disruption, ~ -20 to +200 d from peak).
 
     The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA): with a
     fixed rest-frame cutoff (the Balmer limit) it would fall mostly in g at these redshifts."""
@@ -487,6 +492,8 @@ def _amp_scale(params):
 
 
 def _agn(survey):
+    """EzTaoX damped random walk AGN drawn from crazy_u.agn.population_table: the AGN and the
+    changing-look AGN share it."""
     import warnings
 
     from eztaox.kernels.quasisep import Exp
@@ -530,7 +537,7 @@ def agn(survey):
 
 @register_model("clagn", twin_of="agn")
 def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 365.25):
-    """* Changing-look AGN: the parent AGN with its observed u flux brighter by -step_delta_mag
+    """Changing-look AGN: the parent AGN with its observed u flux brighter by -step_delta_mag
     for 1-3 yr (observer frame) from a start uniform over the survey; other bands unchanged."""
     from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 
@@ -566,7 +573,7 @@ def slsn(survey):
 
 @register_model("slsn_uv", rate_class="slsn", twin_of="slsn", obs_time_window_offset=_SLSN_WINDOW)
 def slsn_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=-np.inf, uv_phase_end=np.inf, observed_window="u"):
-    """* SLSN with a UV excess in the rest-frame wavelengths observed in u (U_ONLY_WINDOW_AA)."""
+    """SLSN with a UV excess in the rest-frame wavelengths observed in u (U_ONLY_WINDOW_AA)."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
     model = _slsn(survey, "slsn")  # the parent's node labels (as before the twin existed)

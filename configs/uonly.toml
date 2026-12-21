@@ -1,6 +1,6 @@
-# The paper's simulation (seed 20261217): all four OpSims, UV twins paired object by object
-# with their parents, uncle-val noise. On Delta it ran as two single-node Slurm jobs of two
-# OpSims each (`opsims = [...]`), with n_jobs set from the measured peak memory per process.
+# The paper's simulation (seed 20261217): all four OpSims, twins paired with their parents,
+# uncle-val noise. On Delta it ran as two single-node Slurm jobs of two OpSims each, with
+# `opsims = [...]` added and n_jobs lowered to fit the node's memory.
 opsim_dir = "data/opsim"
 output_dir = "output/uonly/lightcurves"
 
@@ -11,7 +11,7 @@ chunk_size = 5000         # the run manifest lists every size: keep them all to 
 seed = 20261217
 noise = "uncleval"
 pair_twins = true
-twin_fraction = 1.0        # every twin as many objects as its parent
+twin_fraction = 1.0        # each twin gets as many objects as its parent (pairing needs it)
 
 [models.sn_ia_salt3]
 num_samples = 320000
@@ -26,7 +26,7 @@ chunk_size = 5000
 num_samples = 160000
 chunk_size = 5000
 [models.mdwarf_flare]
-num_samples = 1600000      # drawn flares; only the ~13% with a visit within +-1 d are kept
+num_samples = 1600000      # drawn flares; only those with a visit within +-1 d are kept
 chunk_size = 50000
 [models.tde]
 num_samples = 320000

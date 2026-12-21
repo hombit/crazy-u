@@ -37,7 +37,7 @@ def _mid_prior(name):
 @pytest.mark.parametrize(
     "source,priors,mag_range",
     [
-        # redback units: radius in 1e13 cm, v_shock in km/s (Rsun and 1e4 km/s gave M ~ -7).
+        # redback units: radius in 1e13 cm, v_shock in km/s.
         ("shockcooling_sapirwaxman_and_arnett", "shockcooling_sapirwaxman_and_arnett", (-18.5, -15.5)),
         ("shock_cooling", "unnova_shock_cooling", (-13.0, -10.0)),
     ],

@@ -31,7 +31,7 @@ def constant(z):
 
 
 def power_law_1p5(z):
-    """(1+z)^1.5: a rough SN Ia rate evolution to z ~ 1 (placeholder)."""
+    """(1+z)^1.5: a rough SN Ia rate evolution to z ~ 1."""
     return (1 + np.asarray(z, dtype=float)) ** 1.5
 
 
@@ -44,20 +44,22 @@ class RateSpec:
     reference: str = ""
 
 
-_CCSN = 1.01e-4  # Perley et al. 2020 (verify)
+# rate0 and reference are approximate literature values, kept for reference only: rate0 does not
+# change the normalised redshift distributions. The values have not been checked against the papers.
+_CCSN = 1.01e-4  # Perley et al. 2020
 
 RATES = {
-    "sn_ia": RateSpec(2.35e-5, power_law_1p5, 0.3, reference="Perley+2020 (verify)"),
-    "sn_ii": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.15, reference="0.7 x CCSN, Perley+2020 (verify)"),
+    "sn_ia": RateSpec(2.35e-5, power_law_1p5, 0.3, reference="Perley+2020"),
+    "sn_ii": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.15, reference="0.7 x CCSN, Perley+2020"),
     # Failed SNe (unnovae, twin of sn_ii): only the redshift shape matters. Peak M ~ -10.5 to -12
     # reaches u ~ 23.5 only to z ~ 0.02-0.03; with sn_ii's zmax = 0.15 they are all undetectable.
     "unnova": RateSpec(0.7 * _CCSN, madau_dickinson_sfr, 0.03, reference="as sn_ii, zmax for M ~ -11"),
-    "lfbot": RateSpec(1e-3 * _CCSN, madau_dickinson_sfr, 0.4, reference="<~0.1% of CCSN, Ho+2023 (unverified)"),
+    "lfbot": RateSpec(1e-3 * _CCSN, madau_dickinson_sfr, 0.4, reference="<~0.1% of CCSN, Ho+2023"),
     "tde": RateSpec(3.2e-7, constant, 0.6, reference="Yao+2023"),
-    "slsn": RateSpec(3.5e-8, madau_dickinson_sfr, 1.0, reference="Frohmaier+2021 (verify)"),
+    "slsn": RateSpec(3.5e-8, madau_dickinson_sfr, 1.0, reference="Frohmaier+2021"),
 }
 
-# Default fraction of the parent's count for a UV-modified ("*") twin without its own count.
+# Default fraction of the parent's count for a twin without its own count.
 TWIN_FRACTION = 0.01
 
 

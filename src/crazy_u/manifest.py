@@ -1,8 +1,8 @@
-"""Run manifests: what made the files in an output directory, so that resuming never mixes outputs.
+"""Run manifests: the code hash, settings and package versions behind an output, so that a
+resumed run never mixes outputs made by different code or settings.
 
-Each stage (simulation, feature extraction, ...) writes ``manifest.json`` into its output
-directory with a hash of the modules the stage depends on, its settings and package versions.
-A resumed run must match it: otherwise finished chunks would silently mix with new ones.
+The simulation writes ``manifest.json`` into each run directory (check_manifest). Features and
+detection results store theirs in the parquet metadata instead.
 """
 
 import hashlib

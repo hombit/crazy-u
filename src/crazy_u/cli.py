@@ -1,18 +1,17 @@
-"""Command line entry point.
+"""Command line entry point. To reproduce the paper, run these in order:
 
     crazy-u-sim prefetch configs/uonly.toml   # download the OpSims (once, on a node with network)
     crazy-u-sim run configs/uonly.toml        # simulate; re-running skips finished chunks
     crazy-u-sim status configs/uonly.toml --watch 10   # progress of a run, from any terminal
     crazy-u-sim features configs/uonly.toml   # light-curve features of the finished chunks
     crazy-u-sim classifier      # LightGBM, rare vs ordinary: output/uonly/detection/lightgbm
-    crazy-u-sim isoforest       # IsolationForests on ordinary objects
-    crazy-u-sim aadforest       # active anomaly detection
     crazy-u-sim bootstrap output/uonly/detection/lightgbm      # bootstrap replicates of the metrics
     crazy-u-sim plot-recall output/uonly/detection/lightgbm paper/figures/recall.pdf   # the paper figure
 
-The analysis commands read output/uonly/features and write output/uonly/detection/<method>
-unless --features-dir and --output-dir say otherwise.
-    crazy-u-sim list-models
+Side experiments, not in the figure: ``isoforest`` (IsolationForests trained on the ordinary
+objects) and ``aadforest`` (active anomaly detection). The detection commands read
+output/uonly/features and write output/uonly/detection/<method> unless --features-dir and
+--output-dir say otherwise. ``list-models`` lists the models and their twins.
 """
 
 import argparse
@@ -59,7 +58,7 @@ def resolve_counts(models_config, twin_fraction=TWIN_FRACTION):
     """Number of objects per model and OpSim.
 
     Rates are not modelled: ordinary models take num_samples from the config, chosen to give
-    enough data. A "*" twin without its own num_samples gets twin_fraction of its parent's.
+    enough data. A twin without its own num_samples gets twin_fraction of its parent's.
     """
     counts = {}
     for name, spec in models_config.items():
@@ -186,10 +185,8 @@ def cmd_run(args):
 
 
 def features_dir(config):
-    """Feature output directory: features.output_dir, or "features" next to the light curves'.
-
-    Light curves live in <output>/lightcurves, so features go to <output>/features, one file
-    per run: <opsim>/seed<N>.parquet.
+    """Feature output directory: features.output_dir, by default "features" next to output_dir
+    (output/uonly/lightcurves -> output/uonly/features). One file per run: <opsim>/seed<N>.parquet.
     """
     from pathlib import Path
 
@@ -313,14 +310,14 @@ def main(argv=None):
     p.set_defaults(func=cmd_features)
     p.add_argument("config")
     p.add_argument("--overwrite", action="store_true", help="recompute existing feature files")
-    p = sub.add_parser("isoforest", help="IsolationForests trained on normal classes, ranks of each anomaly class")
+    p = sub.add_parser("isoforest", help="IsolationForests trained on the ordinary objects (side experiment)")
     p.set_defaults(func=cmd_isoforest)
     _add_detection_args(p, "isoforest")
     p.add_argument("--n-trees", type=int, default=5000)
     p.add_argument("--n-subsamples", type=int, nargs="+",
                    help="one forest per value (default: detect.N_SUBSAMPLES, 64 to 65536)")
     p.add_argument("--seed", type=int, default=0, help="random seed of the forests")
-    p = sub.add_parser("aadforest", help="AADForest trained on normal classes, simulated expert per anomaly class")
+    p = sub.add_parser("aadforest", help="active anomaly detection with a simulated expert (side experiment)")
     p.set_defaults(func=cmd_aadforest)
     _add_detection_args(p, "aadforest", n_jobs_help="parallel experiments")
     p.add_argument("--contamination", type=float, default=1e-3, help="anomalies in the pool per normal object")

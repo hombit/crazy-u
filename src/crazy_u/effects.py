@@ -1,4 +1,5 @@
-"""SED modifications for the "weird in UV" variants of ordinary models."""
+"""Effects that make the rare twins: rest-frame UV magnitude changes, Madau (1995) IGM
+absorption and a temporary step in one observer-frame band."""
 
 import numpy as np
 from lightcurvelynx.effects.effect_model import EffectModel
@@ -53,7 +54,8 @@ class RestUVMagEffect(EffectModel):
     observer_frame_input : bool
         Whether apply() receives observer-frame wavelengths and times that need converting.
 
-    All three parameters are sampled per object like any other model parameter.
+    uv_delta_mag, uv_phase_start and uv_phase_end are sampled per object like any other
+    model parameter.
     """
 
     def __init__(

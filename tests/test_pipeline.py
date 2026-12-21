@@ -100,8 +100,9 @@ def test_per_model_chunk_size(tmp_path):
 
 
 def test_paired_twins(opsim_dir, tmp_path):
-    """With pair_twins, twin object i of chunk k is parent object i of chunk k (same redshift,
-    t0, position), with independent noise; the twin takes the parent's chunk size."""
+    """With pair_twins, a twin built on its parent's model (tde_uv) has object i of chunk k equal
+    to parent object i of chunk k (same redshift, t0, position), with independent noise; the
+    twin takes the parent's chunk size."""
     tasks = make_tasks({"tde": 6, "tde_uv": 6}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path,
                        chunk_size={"default": 2, "tde": 3}, base_seed=5, pair_twins=True)
     twin_tasks = [t for t in tasks if t.model == "tde_uv"]

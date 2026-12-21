@@ -48,7 +48,7 @@ MACLEOD10_SF = (-0.618, -0.479, 0.090)
 MACLEOD10_TAU = (2.2, 0.17, -0.01)
 M_I0_FROM_M_G2 = -0.255 + 0.596
 
-G_MAX = 24.5  # keep AGN brighter than this in g; fainter ones are below a single LSST visit's depth anyway
+G_MAX = 24.5  # keep AGN brighter than this in g, about a single LSST visit's depth
 M_G_RANGE = (-30.0, -20.0)  # M_g(z=2); fainter than -20 is outside the QLF fits (Seyfert regime)
 Z_RANGE = (0.1, 3.5)  # above ~3.4 the whole u band is below the Lyman limit
 

@@ -23,11 +23,13 @@ def _short_opsim(name):
 
 
 def recall_with_spread(results_dir, metric, baseline=None):
-    """Recall-type metric (higher is better) per anomaly class: (value, sigma) frames with one
-    column per OpSim, baseline first. value: the baseline's mean over classifier repeats, and
-    OpSim - baseline for the others. sigma: of the repeat mean, from the bootstrap (replicates
-    of the repeat-averaged metric) and the scatter between repeats added in quadrature,
-    sigma^2 = sd_boot^2 + sd_repeats^2 / n_repeats; OpSims are independent samples."""
+    """(value, sigma) frames of a recall-type metric (higher is better) of classifier results:
+    one row per anomaly class, one column per OpSim, baseline first.
+
+    value: for the baseline, the mean over classifier repeats; for the others, OpSim - baseline.
+    sigma of a repeat mean: sigma^2 = bootstrap variance of the repeat-averaged metric + variance
+    between repeats / n_repeats. The OpSims are independent samples, so for a difference the two
+    OpSims' variances add."""
     ranks = pd.concat(pd.read_parquet(path).assign(opsim=path.parent.name)
                       for path in sorted(Path(results_dir).glob("*/ranks.parquet")))
     opsims = sorted(ranks["opsim"].unique())
