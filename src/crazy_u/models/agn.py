@@ -10,7 +10,7 @@ and Phi* is constant; above z_p, log Phi* and M* evolve from their z_p values (L
 bright-end slope alpha with c3. The fit covers 0.68 < z < 4; below 0.68 it is extrapolated.
 
 Colors: the optical-NIR composite quasar spectrum of STScI (Vanden Berk et al. 2001 with
-Glikman et al. 2006), redshifted, with mean Madau (1995) IGM absorption (crazy_u.effects),
+Glikman et al. 2006), redshifted, with mean Madau (1995) IGM absorption (crazy_u.models.effects),
 through the LightCurveLynx LSST passbands. Below 1200 A rest the composite already contains
 the mean forest absorption of its own high-z quasars, so it is replaced there by a power law
 continuum (f_lambda ~ lambda^-1.56, alpha_nu = -0.44, Vanden Berk et al. 2001) before the IGM
@@ -28,6 +28,7 @@ rest-frame effective wavelength; tau, shared by all bands in EzTaoX, at 4000 A r
 kernel sigma of each band is SF_inf / sqrt(2) and tau is stretched by (1 + z) to observer days.
 """
 
+import warnings
 from functools import lru_cache
 from pathlib import Path
 
@@ -37,11 +38,19 @@ import pooch
 from astropy.cosmology import Planck18
 from astropy.io import fits
 from lightcurvelynx.astro_utils.passbands import PassbandGroup
+from lightcurvelynx.math_nodes.basic_math_node import BasicMathNode
+from lightcurvelynx.math_nodes.given_sampler import TableSampler
+from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 
-from crazy_u.effects import MadauIGMEffect
+from crazy_u.models import register_model
+from crazy_u.models.common import (
+    radec_sampler,
+    t0_sampler,
+)
+from crazy_u.models.effects import MadauIGMEffect, ObsBandStepEffect
 
 TEMPLATE_URL = "https://archive.stsci.edu/hlsps/reference-atlases/cdbs/grid/comp_qso/optical_nir_qso_sed_001.fits"
-TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "data" / "templates" / "optical_nir_qso_sed_001.fits"
+TEMPLATE_PATH = Path(__file__).resolve().parents[3] / "data" / "templates" / "optical_nir_qso_sed_001.fits"
 TEMPLATE_SHA256 = "3bc056d8cc404d3d257a2fe419ca214464f56f61bc1a44a918b6780e52f45bb2"
 BANDS = tuple("ugrizy")
 
@@ -172,3 +181,61 @@ def population_table():
         table[f"mag_{band}"] = mags[..., j][keep]
         table[f"sf_{band}"] = sf[:, j]
     return table
+
+
+# --------------------------------------------------------------------------------------
+# AGN: EzTaoX damped random walks on a quasar luminosity function (crazy_u.models.agn)
+# --------------------------------------------------------------------------------------
+def _amp_scale(params):
+    """EzTaoX per-band log amplitudes, all six bands as given (the default prepends a 0)."""
+    import jax.numpy as jnp  # JAX loads in the worker, after cli sets single-threaded XLA_FLAGS
+
+    return jnp.atleast_1d(params["log_amp_scale"])
+
+
+@register_model("agn")
+def agn(survey):
+    """AGN: EzTaoX multiband damped random walk, PD16 luminosity function, MacLeod (2010) DRW
+    parameters and composite-quasar colors (crazy_u.models.agn.population_table)."""
+    # EzTaoX loads JAX: import it in the worker, after cli sets single-threaded XLA_FLAGS.
+    from eztaox.kernels.quasisep import Exp
+    from lightcurvelynx.models.eztaox_models import EzTaoXWrapperModel
+
+    table = population_table()
+    rows = TableSampler(
+        table.drop(columns="weight"), weights=np.array(table["weight"], dtype=float), node_label="agn_population"
+    )  # a copy: TableSampler normalizes it in place
+    radec = radec_sampler(survey, "agn_radec")
+    log_tau = BasicMathNode("log(tau)", tau=rows.tau_obs, backend="numpy", node_label="agn_log_tau")
+    log_sigma = [
+        BasicMathNode(
+            "log(sf / sqrt(2.0))", sf=getattr(rows, f"sf_{band}"), backend="numpy", node_label=f"agn_log_sigma_{band}"
+        )
+        for band in BANDS
+    ]
+    with warnings.catch_warnings():
+        # The redshift is kept as a parameter for the outputs; its physics is in the baseline magnitudes.
+        warnings.filterwarnings("ignore", message=".*does not support redshift.*")
+        return EzTaoXWrapperModel(
+            Exp(scale=1.0, sigma=1.0),
+            log_kernel_param=[log_tau, 0.0],  # (log tau [observer days], log kernel sigma); sigma is per band
+            log_amp_scale=log_sigma,
+            amp_scale_func=_amp_scale,
+            baseline_mags={band: getattr(rows, f"mag_{band}") for band in BANDS},
+            band_list=list(BANDS),
+            t0=float(np.min(survey.obstable["time"])),
+            ra=radec.ra,
+            dec=radec.dec,
+            redshift=rows.z,
+            node_label="source",
+        )
+
+
+@register_model("clagn", twin_of="agn")
+def clagn(survey):
+    """Changing-look AGN: the parent AGN with its observed u flux 1 mag brighter for 1-3 yr
+    (observer frame) from a start uniform over the survey; other bands unchanged."""
+    model = agn(survey)
+    duration = NumpyRandomFunc("uniform", low=365.25, high=3 * 365.25)
+    model.add_effect(ObsBandStepEffect(-1.0, t0_sampler(survey), duration, band="u"))
+    return model

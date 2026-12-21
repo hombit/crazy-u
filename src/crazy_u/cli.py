@@ -28,9 +28,9 @@ from crazy_u.detect import N_REPEATS, N_SUBSAMPLES, run_bootstrap, run_classifie
 from crazy_u.features import FEATURE_MODULES, feature_names, read_manifest, write_run_features
 from crazy_u.manifest import check_manifest, code_hash, environment
 from crazy_u.models import MODELS, get_model, prefetch_model_data
-from crazy_u.opsims import DEFAULT_OPSIMS, prefetch
 from crazy_u.plots import plot_recall
-from crazy_u.simulation import SIM_MODULES, make_chunks, run_chunks, run_dir
+from crazy_u.simulation.chunks import SIM_MODULES, make_chunks, run_chunks, run_dir
+from crazy_u.simulation.opsims import DEFAULT_OPSIMS, prefetch
 
 logger = logging.getLogger(__name__)
 

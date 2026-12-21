@@ -192,7 +192,7 @@ def chunk_features(sim_path, seed, n_jobs=-1):
 def write_run_features(sim_dir, path, seed, manifest, n_jobs=-1):
     """Features of all simulation chunks of one run into one parquet file, a row group per model.
 
-    sim_dir is the run's light-curve directory <root>/<opsim>/seed<N> (crazy_u.simulation.run_dir).
+    sim_dir is the run's light-curve directory <root>/<opsim>/seed<N> (crazy_u.simulation.chunks.run_dir).
     """
     sim_dir, path = Path(sim_dir), Path(path)
     schema = output_schema().with_metadata({MANIFEST_KEY: json.dumps(manifest, sort_keys=True)})

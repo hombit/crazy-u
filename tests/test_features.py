@@ -11,7 +11,7 @@ from crazy_u.features import (
     read_manifest,
     write_run_features,
 )
-from crazy_u.simulation import make_chunks, run_chunks, run_dir
+from crazy_u.simulation.chunks import make_chunks, run_chunks, run_dir
 
 
 def _lightcurve(rng, peak_flux, bands=BANDS, n_per_band=20, t_peak=30.0):

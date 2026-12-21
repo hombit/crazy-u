@@ -14,9 +14,18 @@ requested time. lightcurvelynx 0.8.4, the version in uv.lock, fixes both.
 import numpy as np
 from astropy import constants as const
 from astropy import units as u
+from astropy.cosmology import Planck18
 from lightcurvelynx.astro_utils.black_body import eval_blackbody_aa_k
 from lightcurvelynx.models.lfbot_model import LFBOTModel
 from scipy.integrate import solve_ivp
+
+from crazy_u.models import register_model
+from crazy_u.models.common import (
+    radec_sampler,
+    t0_sampler,
+    with_igm,
+)
+from crazy_u.models.rates import redshift_sampler
 
 _ODE_START_S = 10.0  # rest-frame seconds after t0; the engine output before that is negligible
 _ODE_END_S = 4000.0 * 86400.0  # rest-frame; extended if later times are requested
@@ -125,3 +134,23 @@ class FixedLFBOTModel(LFBOTModel):
                 b_nu = eval_blackbody_aa_k(temp, wavelengths)  # erg s^-1 cm^-2 Hz^-1 sr^-1
                 total[i] += np.pi * (radius[i] / d_cm) ** 2 * b_nu * b_unit
         return total
+
+
+# --------------------------------------------------------------------------------------
+# LFBOTs
+# --------------------------------------------------------------------------------------
+# The LFBOT model is undefined for t <= t0, so windows start just after t0.
+@register_model("lfbot", obs_time_window_offset=(1e-3, 200.0))
+def lfbot(survey):
+    """LFBOT, Metzger (2022) WR-BH merger model (crazy_u.models.lfbot: a faster ODE solve)."""
+
+    radec = radec_sampler(survey, "lfbot_radec")
+    model = FixedLFBOTModel(
+        t0=t0_sampler(survey, before=10.0),
+        ra=radec.ra,
+        dec=radec.dec,
+        redshift=redshift_sampler("lfbot"),
+        cosmology=Planck18,
+        node_label="source",
+    )
+    return with_igm(model)

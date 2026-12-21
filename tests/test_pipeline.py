@@ -4,7 +4,7 @@ import pytest
 
 from crazy_u.cli import chunk_sizes, resolve_counts
 from crazy_u.manifest import check_manifest
-from crazy_u.simulation import make_chunks, run_chunks
+from crazy_u.simulation.chunks import make_chunks, run_chunks
 
 
 def _read_all(done):

@@ -18,16 +18,18 @@ _PACKAGE_DIR = Path(__file__).parent
 
 
 def code_hash(modules):
-    """A hash of the given crazy_u modules (file names without .py): changes whenever one changes.
+    """A hash of the given crazy_u modules or subpackages (names without .py): changes whenever
+    one of their files changes.
 
-    Hash only the modules a stage depends on, so that adding or editing another stage's code
-    does not invalidate its outputs.
+    Hash only the code a stage depends on, so that adding or editing another stage's code does
+    not invalidate its outputs.
     """
     digest = hashlib.sha256()
     for name in sorted(modules):
-        path = _PACKAGE_DIR / f"{name}.py"
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
+        path = _PACKAGE_DIR / name
+        for file in sorted(path.rglob("*.py")) if path.is_dir() else [path.with_suffix(".py")]:
+            digest.update(str(file.relative_to(_PACKAGE_DIR)).encode())
+            digest.update(file.read_bytes())
     return digest.hexdigest()[:16]
 
 

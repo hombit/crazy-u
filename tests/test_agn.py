@@ -1,6 +1,6 @@
 import numpy as np
 
-from crazy_u.agn import band_offsets, population_table, variability
+from crazy_u.models.agn import band_offsets, population_table, variability
 
 
 def test_qlf_counts_match_pd16_table6():

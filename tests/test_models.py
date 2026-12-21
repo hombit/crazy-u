@@ -7,8 +7,9 @@ from lightcurvelynx.astro_utils.passbands import PassbandGroup
 from lightcurvelynx.models.lfbot_model import LFBOTModel
 from lightcurvelynx.models.redback_models import RedbackWrapperModel
 
-from crazy_u.lfbot import _ODE_START_S, FixedLFBOTModel
-from crazy_u.models import PRIORS, get_model
+from crazy_u.models import get_model
+from crazy_u.models.common import PRIORS
+from crazy_u.models.lfbot import _ODE_START_S, FixedLFBOTModel
 
 
 @pytest.fixture(scope="module")

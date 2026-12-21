@@ -3,7 +3,7 @@ import pytest
 from lightcurvelynx.models.basic_models import ConstantSEDModel
 from lightcurvelynx.models.redback_models import RedbackWrapperModel
 
-from crazy_u.effects import (
+from crazy_u.models.effects import (
     BALMER_LIMIT_AA,
     LYMAN_LIMIT_AA,
     U_ONLY_WINDOW_AA,

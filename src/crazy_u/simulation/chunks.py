@@ -41,10 +41,10 @@ from tqdm.contrib.logging import logging_redirect_tqdm
 
 from crazy_u.manifest import atomic_path
 from crazy_u.models import get_model
-from crazy_u.opsims import load_survey
+from crazy_u.simulation.opsims import load_survey
 
-# Modules whose code determines the simulation outputs: their hash goes into the manifest.
-SIM_MODULES = ("agn", "effects", "lfbot", "models", "opsims", "rates", "simulation")
+# Code that determines the simulation outputs: its hash goes into the manifest.
+SIM_MODULES = ("models", "simulation")
 
 logger = logging.getLogger(__name__)
 
@@ -162,9 +162,9 @@ def make_chunks(
         Cheap models want larger chunks, so that the fixed cost of a chunk (imports, loading
         the OpSim) stays small.
     opsims : list of str
-        OpSim names, see crazy_u.opsims.OPSIM_URLS.
+        OpSim names, see crazy_u.simulation.opsims.OPSIM_URLS.
     noise : str
-        The noise model, see crazy_u.opsims.noise_model.
+        The noise model, see crazy_u.simulation.opsims.noise_model.
     pair_twins : bool
         Make every twin whose parent is in ``models`` the object-by-object counterpart of its
         parent (see the module docstring). Requires equal counts.
