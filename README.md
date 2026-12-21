@@ -4,8 +4,8 @@ How the Rubin LSST u-band cadence affects the discovery of rare transients and v
 differ from ordinary ones mainly in the u band. We simulate light curves with LightCurveLynx on
 four v5.3.7 OpSims and measure how well a LightGBM classifier recovers each rare population.
 
-The pipeline is in `src/crazy_u`, the paper run's config is `configs/uonly.toml`, and the RNAAS
-note is in `paper/`.
+The pipeline is in `src/crazy_u`, the config of the simulations used in the draft note is
+`configs/uonly.toml`, and the draft is in `paper/`.
 
 ```sh
 uv sync --extra dev
