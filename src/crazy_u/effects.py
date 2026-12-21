@@ -160,12 +160,6 @@ class MadauIGMEffect(EffectModel):
         return flux_density * self.transmission(wavelengths, redshift)
 
 
-def _rest_phases(times, t0, redshift, observer_frame_input):
-    """Rest-frame days since t0 for the times an effect receives."""
-    scale = 1.0 + (redshift or 0.0) if observer_frame_input else 1.0
-    return (np.asarray(times, dtype=float) - t0) / scale
-
-
 class ObsBandStepEffect(EffectModel):
     """A temporary step in one observer-frame band: band flux * 10**(-0.4 * delta_mag) while
     the observer-frame time is within [step_start, step_start + step_duration] (MJD, days).

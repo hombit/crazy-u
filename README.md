@@ -11,65 +11,50 @@ LightCurveLynx on four v5.3.7 OpSims: `baseline`, `delay_roll`, `three_stripes_k
 ## Running
 
 ```sh
-uv sync --extra dask --extra dev
+uv sync --extra dev
 uv run crazy-u-sim list-models
-uv run crazy-u-sim prefetch configs/local.toml   # download the OpSims into opsim_dir
-uv run crazy-u-sim run configs/local.toml        # loky, local processes
-uv run crazy-u-sim run configs/slurm.toml        # joblib -> dask -> dask-jobqueue
+uv run crazy-u-sim prefetch configs/uonly.toml   # download the OpSims into opsim_dir
+uv run crazy-u-sim run configs/uonly.toml        # simulate (loky, local processes)
+uv run crazy-u-sim features configs/uonly.toml   # output/uonly/features/<opsim>/seed<N>.parquet
+uv run crazy-u-sim classifier --features-dir output/uonly/features --output-dir output/uonly/detection/lightgbm
+uv run crazy-u-sim bootstrap output/uonly/detection/lightgbm
+uv run crazy-u-sim plot-recall output/uonly/detection/lightgbm paper/figures/recall.pdf
 uv run pytest
 ```
+
+`configs/uonly.toml` is the paper's run. On Delta it ran as two single-node Slurm jobs of two
+OpSims each, with `opsims = [...]` in the config. `isoforest` (IsolationForests trained on the
+ordinary objects) and `aadforest` (active anomaly detection with a simulated expert) take the
+same `--features-dir` and write their own detection directories.
 
 Work is split into tasks of one (model, OpSim, chunk) each. Each task writes its own
 `<output_dir>/<opsim>/seed<N>/<model>/chunk-NNNNN.parquet` with `model`, `opsim`, `chunk` and
 unique `object_id` columns. Seeds depend only on (seed, model, OpSim, chunk), so results
 do not depend on scheduling. Re-running skips finished chunks, so a killed job is resumed
 by running the same command again. Failed tasks are logged, and the command exits non-zero.
+With `pair_twins`, object i of a UV twin is object i of its parent with the UV change and
+independent noise.
 
-Outputs of different stages never share a directory: light curves go to
-`output/lightcurves/`, features to `output/features/`, detection results to
-`output/detection/`, logs to `output/logs/`. OpSim is the top level because all analysis
-compares OpSims; runs with different seeds are complementary samples of the same
-populations, so `output/features/<opsim>/` holds everything one OpSim's experiments need.
+Each `<opsim>/seed<N>` run directory has a `manifest.json` with a hash of the simulation
+sources, the seed, the chunk sizes and the per-model counts. A run refuses to resume into a
+directory made by other code or settings: use a new `output_dir`, `--overwrite`, or
+`--force-resume`.
 
-```
-uv run crazy-u-sim features configs/local_6h.toml   # output/features/<opsim>/seed<N>.parquet
-uv run crazy-u-sim isoforest                        # output/detection/isoforest/<opsim>/ranks.parquet
-uv run crazy-u-sim classifier                       # output/detection/lightgbm/<opsim>/ranks.parquet
-uv run crazy-u-sim plot-detection output/detection/isoforest   # also output/detection/lightgbm
-```
-
-Features (`src/crazy_u/features.py`): light-curve's per-band variability features, asinh
-colours and Bazin fits in all bands, computed with `many` on the nested Arrow column, one
-file per OpSim and seed with a row group per model; null/NaN observations are dropped and
-never-observed objects skipped. Detection (`src/crazy_u/detect.py`): IsolationForests
-trained on the normal classes only, separately for each OpSim, one per `n_subsamples` on a
-log2 grid (64 ... 65536; 5000 trees, seed 0, pickled), scored on the normals plus each
-anomaly class; the metrics are log10 ranks of the top-1, 5th and 5%-of-class anomaly. The
-figure compares the best rank over the forests of each OpSim with baseline's for the
-anomaly at 5% of the class (`baseline - OpSim`, positive: found earlier; baseline column:
-log10(rank / k), 0 = perfect) and frames the best OpSim when it beats a random ordering
-(hypergeometric p, Bonferroni-corrected). `classifier` is the supervised counterpart:
-LightGBM (or `--model random_forest`), normal vs one anomaly class, unbalanced, scored out of
-fold (5-fold), with the same metrics and figure.
-
-Each `<opsim>/seed<N>` run directory has a `manifest.json` with a hash of the `crazy_u` sources, the seed,
-the chunk size and the per-model counts. A run refuses to resume into a directory made by
-other code or settings, so outputs of old and new models never mix silently: use a new
-`output_dir`, `--overwrite`, or `--force-resume`. Adding models to a config is allowed.
-
-Counts are set per model in the config (`num_samples` per OpSim); rates only shape the
+Counts are set per model in the config (`num_samples` per OpSim). Rates only shape the
 redshift distributions, which stop at a per-class `zmax` where u is still detectable. UV
-twins without their own `num_samples` get `run.twin_fraction` (default 1%) of their
-parent's. For stellar flares `num_samples` counts drawn flares: only those with a visit
-within ±1 d of the peak are kept.
+twins without their own `num_samples` get `run.twin_fraction` of their parent's count. For
+stellar flares, `num_samples` counts drawn flares: only those with a visit within ±1 d of
+the peak are kept.
 
-Distributed runs need `opsim_dir` and `output_dir` on a shared filesystem. Run `prefetch`
-once beforehand. Workers must be single-threaded (`cores == processes` in dask-jobqueue),
-because LightCurveLynx models are not thread-safe.
+Features (`src/crazy_u/features.py`): light-curve's per-band variability statistics, colours
+and Bazin fits, from the fluxes of all observations. Detection (`src/crazy_u/detect.py`):
+for each OpSim and rare population, a LightGBM classifier scores every object out of fold
+(5-fold, repeated); the figure of merit is the recall at a budget of ordinary objects, with
+bootstrap uncertainties (`bootstrap`). Every detection method writes the same
+`<opsim>/ranks.parquet` and `<opsim>/scores.parquet` files.
 
-UV/IGM SED effects live in `src/crazy_u/effects.py`:
-- `add_rest_uv_mag_effect(model, delta_mag, uv_phase_start=..., uv_phase_end=...)`: multiplies the SED by 10^(−0.4 Δm) blueward of a rest-frame cutoff (Balmer limit 3646 Å by default, or Lyα), optionally only within a rest-frame phase window. It handles redback models, which redshift internally, by converting observed λ and t with z and t0.
-- `MadauIGMEffect()`: Madau (1995) mean Lyman-series forest absorption, with zero transmission below the Lyman limit, applied in the observer frame.
-
-Add models in `src/crazy_u/models.py` with `@register_model(name, rate_class=..., twin_of=..., **simulate_kwargs)`. The
-current priors are placeholders.
+UV/IGM effects live in `src/crazy_u/effects.py`: `add_rest_uv_mag_effect` (a magnitude change
+at rest-frame wavelengths observed only in u, or blueward of a rest-frame cutoff, within a
+phase window), `ObsBandStepEffect` (a temporary step in one observer-frame band, for the
+changing-look AGN) and `MadauIGMEffect` (Madau 1995 mean IGM absorption). Add models in
+`src/crazy_u/models.py` with `@register_model(name, rate_class=..., twin_of=..., **simulate_kwargs)`.

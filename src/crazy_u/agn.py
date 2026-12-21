@@ -142,8 +142,8 @@ def variability(m_g2, z):
     return tau_rest * (1.0 + z), sf_inf
 
 
-@lru_cache(maxsize=4)
-def population_table(z_max=None, dz=0.01, dm=0.05):
+@lru_cache(maxsize=1)
+def population_table(dz=0.01, dm=0.05):
     """The (z, M_g) grid with its weights (expected numbers of objects per cell, full sky), baseline
     magnitudes and DRW parameters, restricted to g < G_MAX: a pandas DataFrame for TableSampler.
 
@@ -153,8 +153,7 @@ def population_table(z_max=None, dz=0.01, dm=0.05):
     import pandas as pd
     from astropy.cosmology import Planck18
 
-    z_hi = Z_RANGE[1] if z_max is None else min(z_max, Z_RANGE[1])
-    z = np.arange(Z_RANGE[0] + dz / 2, z_hi, dz)
+    z = np.arange(Z_RANGE[0] + dz / 2, Z_RANGE[1], dz)
     m = np.arange(M_G_RANGE[0] + dm / 2, M_G_RANGE[1], dm)
     offsets = band_offsets(z)
     offsets_g2 = band_offsets(np.array([2.0]))[0, BANDS.index("g")]

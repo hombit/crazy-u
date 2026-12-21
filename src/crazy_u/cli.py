@@ -1,18 +1,14 @@
 """Command line entry point.
 
-    crazy-u-sim prefetch configs/local.toml   # download the OpSims (once, on a node with network)
-    crazy-u-sim run configs/local.toml        # simulate; re-running skips finished chunks
-    crazy-u-sim status configs/local.toml --watch 10   # progress of a run, from any terminal
-    crazy-u-sim features configs/local.toml   # light-curve features of the finished chunks
-    crazy-u-sim isoforest                     # IsolationForest anomaly ranks per OpSim and class
-    crazy-u-sim aadforest                     # active anomaly detection, simulated expert per class
-    crazy-u-sim classifier                    # supervised baseline (LightGBM), same rank metrics
-    crazy-u-sim classifier --exclude-bands u --output-dir output/detection/lightgbm_no_u   # control
-    crazy-u-sim bootstrap output/detection/isoforest        # bootstrap replicates of the metrics
-    crazy-u-sim plot-detection output/detection/isoforest   # heatmap vs baseline, <dir>.png
-    crazy-u-sim plot-feature-sets output/detection/lightgbm{,_no_u,_no_ug} \
-        --labels "all bands" "without u" "without u and g" --output paper/figures/feature_sets.pdf
-    crazy-u-sim pair-test tde_uv --grid uv_delta_mag=-1,-2,-3   # twin vs parent, same objects
+    crazy-u-sim prefetch configs/uonly.toml   # download the OpSims (once, on a node with network)
+    crazy-u-sim run configs/uonly.toml        # simulate; re-running skips finished chunks
+    crazy-u-sim status configs/uonly.toml --watch 10   # progress of a run, from any terminal
+    crazy-u-sim features configs/uonly.toml   # light-curve features of the finished chunks
+    crazy-u-sim classifier --features-dir output/uonly/features   # LightGBM, rare vs ordinary
+    crazy-u-sim isoforest --features-dir output/uonly/features    # IsolationForests on ordinary objects
+    crazy-u-sim aadforest --features-dir output/uonly/features    # active anomaly detection
+    crazy-u-sim bootstrap output/detection/lightgbm               # bootstrap replicates of the metrics
+    crazy-u-sim plot-recall output/detection/lightgbm paper/figures/recall.pdf   # the paper figure
     crazy-u-sim list-models
 """
 
@@ -173,13 +169,8 @@ def cmd_run(config, args):
         },
     )
     logger.info(f"{len(tasks)} tasks")
-    done, failed = run_tasks(
-        tasks,
-        backend=run.get("backend", "loky"),
-        n_jobs=run.get("n_jobs", 1),
-        overwrite=args.overwrite,
-        dask=config.get("dask"),
-    )
+    done, failed = run_tasks(tasks, backend=run.get("backend", "loky"), n_jobs=run.get("n_jobs", 1),
+                             overwrite=args.overwrite)
     print(f"{len(done)} tasks done, {len(failed)} failed")
     return 1 if failed else 0
 
@@ -247,75 +238,17 @@ def cmd_aadforest(args):
 
     run_aad(
         args.features_dir, args.output_dir, args.opsims, contamination=args.contamination,
-        n_queries=args.n_queries, n_repeats=args.n_repeats, n_known=args.n_known, classes=args.classes, n_trees=args.n_trees, n_subsamples=args.n_subsamples,
-        prior_influence=args.prior_influence, random_seed=args.seed, n_jobs=args.n_jobs, overwrite=args.overwrite,
+        n_queries=args.n_queries, n_repeats=args.n_repeats, n_known=args.n_known, classes=args.classes,
+        n_trees=args.n_trees, n_subsamples=args.n_subsamples, prior_influence=args.prior_influence,
+        random_seed=args.seed, n_jobs=args.n_jobs, overwrite=args.overwrite,
     )
     return 0
 
 
-def cmd_plot_detection(args):
-    from pathlib import Path
+def cmd_plot_recall(args):
+    from crazy_u.plots import plot_recall
 
-    from crazy_u.plots import plot_opsim_heatmap
-
-    results = Path(args.results_dir)
-    print(plot_opsim_heatmap(results, args.output or results.with_suffix(".png"), baseline=args.baseline,
-                             title=args.title))
-    return 0
-
-
-def cmd_plot_feature_sets(args):
-    from crazy_u.plots import plot_feature_sets
-
-    labels = args.labels or args.results_dirs
-    if len(labels) != len(args.results_dirs):
-        raise SystemExit("--labels needs one label per results directory")
-    print(plot_feature_sets(args.results_dirs, labels, args.output, baseline=args.baseline, title=args.title))
-    return 0
-
-
-def _parse_value(text):
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return text
-
-
-def cmd_pair_test(args):
-    import itertools
-    from pathlib import Path
-
-    from crazy_u.pairs import run_pair_test
-
-    fixed, shared = {}, {}
-    for item in args.param:
-        key, _, value = item.partition("=")
-        fixed[key] = _parse_value(value)
-    for item in args.shared_param:
-        key, _, value = item.partition("=")
-        shared[key] = _parse_value(value)
-    grid_keys, grid_values = [], []
-    for item in args.grid:
-        key, _, values = item.partition("=")
-        grid_keys.append(key)
-        grid_values.append([_parse_value(v) for v in values.split(",")])
-    out_dir = Path(args.output_dir) / args.twin
-    out_dir.mkdir(parents=True, exist_ok=True)
-    summaries = []
-    for combo in itertools.product(*grid_values):
-        params = {**fixed, **dict(zip(grid_keys, combo, strict=True))}
-        label = "_".join(f"{k}={v}" for k, v in {**shared, **params}.items()) or "default"
-        if args.seed:
-            label += f"_seed={args.seed}"
-        _, per_object, overall = run_pair_test(
-            args.twin, args.n, opsim=args.opsim, opsim_dir=args.opsim_dir, seed=args.seed, twin_params=params,
-            shared_params=shared, noise=args.noise, u_threshold=args.u_threshold,
-        )
-        per_object.to_parquet(out_dir / f"{label}.parquet")
-        summaries.append({"variant": label, **overall})
-        print(json.dumps(summaries[-1], default=str), flush=True)
-    with open(out_dir / "summary.jsonl", "a") as f:
-        f.writelines(json.dumps(row, default=str) + "\n" for row in summaries)
+    print(plot_recall(args.results_dir, args.output, baseline=args.baseline))
     return 0
 
 
@@ -330,9 +263,8 @@ def cmd_bootstrap(args):
 def cmd_classifier(args):
     from crazy_u.detect import run_classifier
 
-    run_classifier(args.features_dir, args.output_dir or f"output/detection/{args.model}", args.opsims,
-                   classifier=args.model, n_folds=args.n_folds, n_repeats=args.n_repeats,
-                   exclude_bands=args.exclude_bands, n_jobs=args.n_jobs, overwrite=args.overwrite)
+    run_classifier(args.features_dir, args.output_dir, args.opsims, n_folds=args.n_folds,
+                   n_repeats=args.n_repeats, n_jobs=args.n_jobs, overwrite=args.overwrite)
     return 0
 
 
@@ -375,16 +307,13 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0, help="random seed of the forest and the subsamples")
     p.add_argument("--n-jobs", type=int, default=-1, help="parallel experiments")
     p.add_argument("--overwrite", action="store_true")
-    p = sub.add_parser("classifier", help="supervised baseline: a classifier, normal vs each anomaly class")
-    p.add_argument("--model", default="lightgbm", choices=["lightgbm", "random_forest"])
+    p = sub.add_parser("classifier", help="supervised: a LightGBM classifier, normal vs each anomaly class")
     p.add_argument("--features-dir", default="output/features")
-    p.add_argument("--output-dir", help="default: output/detection/<model>")
+    p.add_argument("--output-dir", default="output/detection/lightgbm")
     p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--n-repeats", type=int, default=5,
                    help="cross-validation repeats with other folds and random states (training noise)")
-    p.add_argument("--exclude-bands", nargs="+", default=[], metavar="BAND",
-                   help="drop all features using these bands, e.g. u g (control runs)")
     p.add_argument("--n-jobs", type=int, default=-1)
     p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("bootstrap", help="bootstrap replicates of a detection results directory's metrics")
@@ -393,33 +322,10 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--n-jobs", type=int, default=-1)
     p.add_argument("--overwrite", action="store_true")
-    p = sub.add_parser("plot-detection", help="heatmap of a detection results directory vs baseline: <dir>.png")
+    p = sub.add_parser("plot-recall", help="recall per rare population and OpSim vs baseline (the paper figure)")
     p.add_argument("results_dir")
+    p.add_argument("output", help="figure path; the suffix sets the format")
     p.add_argument("--baseline", help="OpSim to compare with (default: the one named baseline*)")
-    p.add_argument("--output", help="figure path (default: <results_dir>.png); the suffix sets the format")
-    p.add_argument("--title", help="replace the descriptive title (\"\" for none)")
-    p = sub.add_parser("plot-feature-sets",
-                       help="dot plot comparing detection results of several feature sets, e.g. without u")
-    p.add_argument("results_dirs", nargs="+")
-    p.add_argument("--labels", nargs="+", help="one legend label per results directory")
-    p.add_argument("--output", required=True, help="figure path; the suffix sets the format")
-    p.add_argument("--baseline", help="OpSim to compare with (default: the one named baseline*)")
-    p.add_argument("--title")
-    p = sub.add_parser("pair-test", help="simulate a UV twin and its parent on the same objects and compare them")
-    p.add_argument("twin")
-    p.add_argument("--n", type=int, default=500, help="pairs per variant")
-    p.add_argument("--param", nargs="+", default=[], metavar="KEY=VALUE",
-                   help="twin factory parameter (JSON value), e.g. uv_delta_mag=-2 observed_window='\"u\"'")
-    p.add_argument("--shared-param", nargs="+", default=[], metavar="KEY=VALUE",
-                   help="parameter of both the parent and the twin factory, e.g. z_max=0.1")
-    p.add_argument("--grid", nargs="+", default=[], metavar="KEY=V1,V2",
-                   help="parameter grid: one variant per combination")
-    p.add_argument("--opsim", default="baseline_v5.3.7_10yrs")
-    p.add_argument("--opsim-dir", default="data/opsim")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--noise", default="uncleval", choices=["uncleval", "poisson"])
-    p.add_argument("--u-threshold", type=float, default=5.0, help="|pull| of a significant u visit")
-    p.add_argument("--output-dir", default="output/pairs")
     p = sub.add_parser("status", help="show how many chunks of a run are finished")
     p.add_argument("config")
     p.add_argument("--watch", type=float, default=0, metavar="SECONDS", help="refresh every SECONDS")
@@ -432,20 +338,10 @@ def main(argv=None):
             twin = f" [twin of {spec.twin_of}]" if spec.twin_of else ""
             print(f"{name}{twin}: {(spec.factory.__doc__ or '').strip().splitlines()[0]}")
         return 0
-    if args.command == "isoforest":
-        return cmd_isoforest(args)
-    if args.command == "classifier":
-        return cmd_classifier(args)
-    if args.command == "aadforest":
-        return cmd_aadforest(args)
-    if args.command == "plot-detection":
-        return cmd_plot_detection(args)
-    if args.command == "pair-test":
-        return cmd_pair_test(args)
-    if args.command == "plot-feature-sets":
-        return cmd_plot_feature_sets(args)
-    if args.command == "bootstrap":
-        return cmd_bootstrap(args)
+    without_config = {"isoforest": cmd_isoforest, "classifier": cmd_classifier, "aadforest": cmd_aadforest,
+                      "bootstrap": cmd_bootstrap, "plot-recall": cmd_plot_recall}
+    if args.command in without_config:
+        return without_config[args.command](args)
     if args.command == "prefetch" and args.config is None:
         config = {"opsims": list(DEFAULT_OPSIMS), "opsim_dir": "data/opsim"}
     else:

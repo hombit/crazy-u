@@ -25,10 +25,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dask = [
-    "dask[distributed]",
-    "dask-jobqueue",
-]
 dev = [
     "pytest",
 ]

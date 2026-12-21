@@ -9,12 +9,16 @@ from crazy_u.detect import (
     detection_features,
     rank_metrics,
     tied_anomaly_ranks,
-    read_results,
     read_settings,
     run_isolation_forest,
 )
 from crazy_u.features import feature_names
-from crazy_u.plots import best_ranks, opsim_differences, plot_opsim_heatmap
+
+
+def _results(output_dir):
+    """All ranks files of a results directory, with an opsim column."""
+    return pd.concat((pd.read_parquet(path).assign(opsim=path.parent.name)
+                      for path in sorted(output_dir.glob("*/ranks.parquet"))), ignore_index=True)
 
 
 def _features(rng, model, n, shift, is_uv_anomaly, seed):
@@ -49,8 +53,7 @@ def test_isolation_forest_trained_on_normals(tmp_path):
 
     out = tmp_path / "out"
     (path,) = run_isolation_forest(tmp_path / "features", out, n_subsamples=(64, 256, 1024), n_trees=64)
-    assert plot_opsim_heatmap(out, tmp_path / "heatmap.png", baseline="fake_opsim").exists()
-    results = read_results(out)
+    results = _results(out)
     assert read_settings(path)["seeds"] == [1, 2]
     assert "bazin_fit_reference_time_r" not in detection_features()
     assert len(results) == 3 * 2 and sorted(results["n_subsamples"].unique()) == [64, 256, 1024]
@@ -63,16 +66,8 @@ def test_isolation_forest_trained_on_normals(tmp_path):
     with open(out / "fake_opsim" / "forests" / "nsub256.pkl", "rb") as f:
         assert pickle.load(f)["n_subsamples"] == 256
 
-    other = results.assign(opsim="other", log10_rank_top1=results["log10_rank_top1"] + 1.0)
-    diff = opsim_differences(pd.concat([results.assign(opsim="baseline"), other]), "baseline")
-    np.testing.assert_allclose(diff["other"].xs("log10_rank_top1", level=1), -1.0)  # worse: negative
-    assert (diff["baseline"].dropna() == 0).all()
-    best = best_ranks(results.assign(opsim="baseline"))
-    weird_top1 = results.loc[results["anomaly_class"] == "weird", "log10_rank_top1"].min()
-    assert best.loc[("weird", "log10_rank_top1"), ("baseline", "value")] == weird_top1  # min over forests
 
-
-def test_classifiers_and_ties(tmp_path):
+def test_classifier_and_ties(tmp_path):
     from crazy_u.detect import run_classifier, tied_anomaly_ranks
 
     # Ties with normals count half: an anomaly tied with two normals is ranked 2 (1 + 2/2).
@@ -86,24 +81,14 @@ def test_classifiers_and_ties(tmp_path):
     path = tmp_path / "features" / "fake_opsim" / "seed1.parquet"
     path.parent.mkdir(parents=True)
     frame.to_parquet(path)
-    for name, params in (("random_forest", {"n_estimators": 20, "max_samples": None}),
-                         ("lightgbm", {"n_estimators": 30, "min_child_samples": 5})):
-        run_classifier(tmp_path / "features", tmp_path / name, classifier=name, params=params)
-        results = read_results(tmp_path / name)
-        assert (results["n_subsamples"] == 0).all() and len(results) == 1
-        assert results["log10_rank_top5"].iloc[0] < np.log10(10), name  # supervised: found first
-
-    # Repeated cross-validation: one row per repeat, read back as the median; band controls.
-    from crazy_u.detect import bootstrap_metrics, read_settings
-    out = tmp_path / "repeats"
-    run_classifier(tmp_path / "features", out, params={"n_estimators": 20, "min_child_samples": 5},
-                   n_repeats=2, exclude_bands=["u", "g"])
-    raw = pd.read_parquet(out / "fake_opsim" / "ranks.parquet")
-    assert sorted(raw["repeat"]) == [0, 1] and len(read_results(out)) == 1
-    assert np.isclose(read_results(out)["log10_rank_top10"].iloc[0], raw["log10_rank_top10"].median())
-    settings = read_settings(out / "fake_opsim" / "ranks.parquet")
-    assert not {"ln1p_chi2_u", "color_max_u_g", "color_max_g_r", "bazin_dt0_u_r"} & set(settings["features"])
-    assert {"ln1p_chi2_r", "color_max_r_i"} <= set(settings["features"])
+    # Repeated cross-validation: one row per repeat.
+    from crazy_u.detect import bootstrap_metrics
+    out = tmp_path / "lightgbm"
+    run_classifier(tmp_path / "features", out, params={"n_estimators": 30, "min_child_samples": 5}, n_repeats=2)
+    results = _results(out)
+    assert sorted(results["repeat"]) == [0, 1]
+    assert (results["log10_rank_top5"] < np.log10(10)).all()  # supervised: found first
+    assert read_settings(out / "fake_opsim" / "ranks.parquet")["features"] == detection_features()
     scores = pd.read_parquet(out / "fake_opsim" / "scores.parquet")
     assert {"score_r0_weird", "score_r1_weird"} <= set(scores.columns)
     boot = bootstrap_metrics(scores, n_boot=10, ties="half")
@@ -112,7 +97,6 @@ def test_classifiers_and_ties(tmp_path):
 
 def test_bootstrap_spreads_around_the_point_estimates(tmp_path):
     from crazy_u.detect import bootstrap_metrics, read_bootstrap, run_bootstrap
-    from crazy_u.plots import bootstrap_spread
 
     rng = np.random.default_rng(3)
     for opsim in ("baseline_fake", "other_fake"):
@@ -130,15 +114,14 @@ def test_bootstrap_spreads_around_the_point_estimates(tmp_path):
 
     boot = bootstrap_metrics(scores, n_boot=200)
     assert len(boot) == 200 * 2 and set(boot["n_subsamples"]) == {64, 256}
-    point = read_results(out).query("opsim == 'baseline_fake'").set_index("n_subsamples")
+    point = _results(out).query("opsim == 'baseline_fake'").set_index("n_subsamples")
     for n_sub, group in boot.groupby("n_subsamples"):
         estimate, spread = point.loc[n_sub, "log10_rank_top10"], group["log10_rank_top10"]
         assert spread.std() > 0 and abs(spread.median() - estimate) < 3 * spread.std()
 
     run_bootstrap(out, n_boot=50)
-    sigma = bootstrap_spread(read_bootstrap(out), "baseline_fake")
-    assert (sigma.xs("log10_rank_top10", level=1) > 0).all().all()
-    assert plot_opsim_heatmap(out, tmp_path / "heatmap.png").exists()
+    boot = read_bootstrap(out)
+    assert set(boot["opsim"]) == {"baseline_fake", "other_fake"} and len(boot) == 2 * 50 * 2
 
 
 def test_bootstrap_without_resampling_is_the_point_estimate():
@@ -159,20 +142,11 @@ def test_bootstrap_without_resampling_is_the_point_estimate():
         assert boot[metric].iloc[0] == value
 
 
-def test_slsn_is_ordinary_and_registry_decides(tmp_path):
-    """Stored is_uv_anomaly flags are overridden by the model registry (SLSNe became ordinary)."""
-    import pandas as pd
-
-    from crazy_u.detect import load_opsim_features
+def test_slsn_is_ordinary():
     from crazy_u.models import get_model
 
     assert not get_model("slsn").is_uv_anomaly
     assert get_model("slsn_uv").is_uv_anomaly and get_model("slsn_uv").twin_of == "slsn"
-    (tmp_path / "op").mkdir()
-    pd.DataFrame({"seed": [1, 1], "object_id": [0, 1], "model": ["slsn", "tde_uv"], "is_uv_anomaly": [True, True],
-                  "x": [0.0, 1.0]}).to_parquet(tmp_path / "op" / "seed1.parquet")
-    frame = load_opsim_features(tmp_path, "op", columns=["seed", "object_id", "model", "is_uv_anomaly", "x"])
-    assert frame["is_uv_anomaly"].tolist() == [False, True]
 
 
 def test_recall_at_normal_budgets():
@@ -210,3 +184,28 @@ def test_anomaly_share_at_top_k():
     boot = _bootstrap_recalls(np.sort(anomalies), normals, np.arange(len(normals) + 1), len(normals), "half")
     for k in TOP_K:
         assert boot[top_metric(k)] == pytest.approx(metrics[top_metric(k)], abs=1e-12)
+
+
+def test_paper_figure(tmp_path):
+    """plot_recall: baseline means over repeats, and OpSim - baseline differences."""
+    from crazy_u.detect import run_bootstrap, run_classifier
+    from crazy_u.plots import plot_recall, recall_with_spread
+
+    rng = np.random.default_rng(5)
+    for opsim, shift in (("baseline_fake", 1.0), ("other_fake", 2.0)):
+        frame = pd.concat([_features(rng, "normal_a", 800, 0.0, False, 1),
+                           _features(rng, "tde_uv", 40, shift, True, 1)], ignore_index=True)
+        path = tmp_path / "features" / opsim / "seed1.parquet"
+        path.parent.mkdir(parents=True)
+        frame.to_parquet(path)
+    out = tmp_path / "lightgbm"
+    run_classifier(tmp_path / "features", out, params={"n_estimators": 20, "min_child_samples": 5}, n_repeats=2)
+    run_bootstrap(out, n_boot=20)
+    metric = "recall_at_0.01_normals"
+    value, sigma = recall_with_spread(out, metric)
+    assert list(value.columns) == ["baseline_fake", "other_fake"]
+    ranks = _results(out).groupby("opsim")[metric].mean()
+    assert value.loc["tde_uv", "baseline_fake"] == pytest.approx(ranks["baseline_fake"])
+    assert value.loc["tde_uv", "other_fake"] == pytest.approx(ranks["other_fake"] - ranks["baseline_fake"])
+    assert (sigma > 0).all().all()
+    assert plot_recall(out, tmp_path / "recall.pdf", metric=metric).exists()

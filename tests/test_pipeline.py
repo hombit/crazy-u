@@ -53,19 +53,6 @@ def test_resume_and_reproducible(opsim_dir, tmp_path):
     np.testing.assert_array_equal(a["t0"], b["t0"])
 
 
-def test_dask_local(opsim_dir, tmp_path):
-    pytest.importorskip("dask.distributed")
-    tasks = make_tasks(
-        {"constant": 20}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path / "out", chunk_size=10
-    )
-    dask = {"cluster": "local", "cluster_kwargs": {"n_workers": 2, "dashboard_address": None}}
-    done, failed = run_tasks(tasks, backend="dask", n_jobs=-1, dask=dask)
-    assert not failed, failed[0][1]
-    df = _read_all(done)
-    assert sorted(df["object_id"]) == list(range(20))
-    assert set(df["model"]) == {"constant"}
-
-
 def test_resolve_counts():
     from crazy_u.cli import resolve_counts
 

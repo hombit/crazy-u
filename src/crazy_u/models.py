@@ -1,8 +1,7 @@
 """Registry of the simulated models: ordinary classes and their UV-modified ("*") twins.
 
-A model is registered as a factory ``factory(survey, **params) -> lightcurvelynx model``;
-twins take keyword parameters (brightness, windows, ...) whose defaults are the production
-values, so that variants can be simulated for detectability tests (crazy_u.pairs). Factories run
+A model is registered as a factory ``factory(survey) -> lightcurvelynx model``; the UV changes
+of the twins are keyword parameters whose defaults are the values simulated. Factories run
 inside the worker, so nothing heavy is pickled; they get the SurveyInfo to draw t0 within the
 survey span and (RA, Dec) within its footprint. Each registration also records:
 
@@ -14,8 +13,8 @@ survey span and (RA, Dec) within its footprint. Each registration also records:
 
 Counts are not modelled here: they come from the run config.
 
-The plan (models, UV changes, phase windows, decisions) is on the plan page linked in the
-README. All population priors in PRIORS are placeholders to be replaced by literature values.
+Population priors (PRIORS) are not tuned to observations: the samples are built to compare
+cadences, not to predict counts.
 
 Sign convention: "+X u" (X mag brighter in the UV) is uv_delta_mag = -X.
 """
@@ -116,7 +115,7 @@ PRIORS = {
         "log10_energy": ("uniform", dict(low=47.0, high=48.0)),
         "log10_radius": ("uniform", dict(low=13.3, high=13.7)),
         # Units: erg, cm, Msun (log10). Ejected envelope 0.3-3 Msun (Piro 2013; Lovegrove &
-        # Woosley 2013 eject ~1 Msun): peak M ~ -10.5 to -12, so z_max is 0.03 (rates.py).
+        # Woosley 2013 eject ~1 Msun): peak M ~ -10.5 to -12, so zmax is 0.03 (rates.py).
         # Note redback's shock_cooling grid ends at 30 d (observer): no flux after that.
         "log10_mass": ("uniform", dict(low=-0.5, high=0.5)),
         "nn": 10.0,
@@ -382,32 +381,25 @@ def unnova(survey):
 # --------------------------------------------------------------------------------------
 # LFBOTs
 # --------------------------------------------------------------------------------------
-def _lfbot(survey, label="lfbot", z_max=None):
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc  # noqa: F401
+# The LFBOT model is undefined for t <= t0, so windows start just after t0.
+@register_model("lfbot", rate_class="lfbot", obs_time_window_offset=(1e-3, 200.0))
+def lfbot(survey):
+    """LFBOT, Metzger (2022) WR-BH merger model (with the local R^2 flux fix)."""
     from astropy.cosmology import Planck18
 
     from crazy_u.lfbot import FixedLFBOTModel
     from crazy_u.rates import redshift_sampler
 
-    radec = _radec(survey, f"{label}_radec")
+    radec = _radec(survey, "lfbot_radec")
     model = FixedLFBOTModel(
         t0=_t0_sampler(survey, before=10.0),
         ra=radec.ra,
         dec=radec.dec,
-        redshift=redshift_sampler("lfbot", z_max),
+        redshift=redshift_sampler("lfbot"),
         cosmology=Planck18,
         node_label="source",
     )
     return _with_igm(model)
-
-
-# The LFBOT model is undefined for t <= t0, so windows start just after t0.
-@register_model("lfbot", rate_class="lfbot", obs_time_window_offset=(1e-3, 200.0))
-def lfbot(survey, *, z_max=None):
-    """LFBOT, Metzger (2022) WR-BH merger model (with the local R^2 flux fix).
-
-    z_max truncates the redshift distribution (for detectability tests)."""
-    return _lfbot(survey, z_max=z_max)
 
 
 # --------------------------------------------------------------------------------------
@@ -483,7 +475,7 @@ def _amp_scale(params):
     return jnp.atleast_1d(params["log_amp_scale"])
 
 
-def _agn(survey, z_max=None):
+def _agn(survey):
     import warnings
 
     from eztaox.kernels.quasisep import Exp
@@ -493,7 +485,7 @@ def _agn(survey, z_max=None):
 
     from crazy_u.agn import BANDS, population_table
 
-    table = population_table(z_max)
+    table = population_table()
     rows = TableSampler(table.drop(columns="weight"), weights=np.array(table["weight"], dtype=float),
                         node_label="agn_population")  # a copy: TableSampler normalizes it in place
     radec = _radec(survey, "agn_radec")
@@ -519,21 +511,21 @@ def _agn(survey, z_max=None):
 
 
 @register_model("agn")
-def agn(survey, *, z_max=None):
+def agn(survey):
     """AGN: EzTaoX multiband damped random walk, PD16 luminosity function, MacLeod (2010) DRW
     parameters and composite-quasar colors (crazy_u.agn)."""
-    return _agn(survey, z_max)
+    return _agn(survey)
 
 
 @register_model("clagn", twin_of="agn")
-def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 365.25, z_max=None):
+def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 365.25):
     """* Changing-look AGN: the parent AGN with its observed u flux brighter by -step_delta_mag
     for 1-3 yr (observer frame) from a start uniform over the survey; other bands unchanged."""
     from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
 
     from crazy_u.effects import ObsBandStepEffect
 
-    model = _agn(survey, z_max)
+    model = _agn(survey)
     times = np.asarray(survey.obstable["time"])
     model.add_effect(ObsBandStepEffect(
         step_delta_mag,

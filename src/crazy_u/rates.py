@@ -69,22 +69,16 @@ def _grid(spec, n=2000):
 
 
 @lru_cache(maxsize=None)
-def redshift_pdf(rate_class, z_max=None):
-    """Normalised redshift PDF of the events of a class, as an (z, pdf) pair of arrays,
-    optionally truncated at z_max (below the class's own limit)."""
+def redshift_pdf(rate_class):
+    """Normalised redshift PDF of the events of a class, as an (z, pdf) pair of arrays."""
     z, integrand = _grid(RATES[rate_class])
-    if z_max is not None:
-        if z_max <= z[0]:
-            raise ValueError(f"z_max={z_max} is below the grid start {z[0]}")
-        keep = z <= z_max
-        z, integrand = z[keep], integrand[keep]
     return z, integrand / np.trapezoid(integrand, z)
 
 
-def redshift_sampler(rate_class, z_max=None):
+def redshift_sampler(rate_class):
     """A LightCurveLynx node sampling redshifts from the class's event distribution."""
     from lightcurvelynx.math_nodes.scipy_random import SamplePDF
     from scipy.interpolate import interp1d
 
-    z, pdf = redshift_pdf(rate_class, z_max)
+    z, pdf = redshift_pdf(rate_class)
     return SamplePDF(interp1d(z, pdf, bounds_error=False, fill_value=0.0), domain=(z[0], z[-1]))

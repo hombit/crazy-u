@@ -50,14 +50,9 @@ SETTINGS_KEY = b"crazy_u_detect"
 SCORE_ID_COLUMNS = ("seed", "object_id", "model", "is_uv_anomaly")
 
 
-def detection_features(exclude_bands=()):
-    """Feature columns used for detection: all but absolute times, and without any feature that
-    uses one of exclude_bands (per-band features, colours and Bazin u-r terms naming it)."""
-    exclude = set(exclude_bands)
-    return [
-        name for name in feature_names()
-        if not name.startswith("bazin_fit_reference_time_") and not exclude & set(name.split("_"))
-    ]
+def detection_features():
+    """Feature columns used for detection: all but absolute times (Bazin reference times)."""
+    return [name for name in feature_names() if not name.startswith("bazin_fit_reference_time_")]
 
 
 def load_opsim_features(features_dir, opsim, columns=None):
@@ -66,15 +61,7 @@ def load_opsim_features(features_dir, opsim, columns=None):
     if not paths:
         raise FileNotFoundError(f"no feature files in {Path(features_dir) / opsim}")
     columns = columns or ["seed", "object_id", "model", "is_uv_anomaly", *detection_features()]
-    frame = pd.concat((pd.read_parquet(path, columns=columns) for path in paths), ignore_index=True)
-    if "is_uv_anomaly" in frame:
-        # The registry decides, not the stored flag: SLSNe were simulated as anomalies and are
-        # now an ordinary class with a UV twin.
-        from crazy_u.models import MODELS
-
-        flags = {name: spec.is_uv_anomaly for name, spec in MODELS.items()}
-        frame["is_uv_anomaly"] = frame["model"].map(flags).fillna(frame["is_uv_anomaly"]).astype(bool)
-    return frame
+    return pd.concat((pd.read_parquet(path, columns=columns) for path in paths), ignore_index=True)
 
 
 def anomaly_classes(frame):
@@ -264,32 +251,13 @@ def tied_anomaly_ranks(normal_scores_sorted, anomaly_scores):
     return below + 0.5 * equal + np.arange(1, len(a) + 1)
 
 
-CLASSIFIERS = {
-    # name: (description, default parameters, package for the manifest)
-    "lightgbm": ("LightGBM classifier, normal vs one anomaly class",
-                 {"n_estimators": 300, "learning_rate": 0.05, "num_leaves": 63}, "lightgbm"),
-    "random_forest": ("RandomForest classifier, normal vs one anomaly class",
-                      {"n_estimators": 200, "min_samples_leaf": 5, "max_features": "sqrt", "max_samples": 0.2},
-                      "scikit-learn"),
-}
+LIGHTGBM_PARAMS = {"n_estimators": 300, "learning_rate": 0.05, "num_leaves": 63}
 
 
-def _make_classifier(name, params, random_state, n_jobs):
-    if name == "lightgbm":
-        import lightgbm
-
-        return lightgbm.LGBMClassifier(random_state=random_state, n_jobs=n_jobs, verbose=-1, **params)
-    if name == "random_forest":
-        from sklearn.ensemble import RandomForestClassifier
-
-        return RandomForestClassifier(random_state=random_state, n_jobs=n_jobs, **params)
-    raise ValueError(f"unknown classifier {name!r}; known: {', '.join(CLASSIFIERS)}")
-
-
-def run_classifier(features_dir, output_dir, opsims=None, *, classifier="lightgbm", n_folds=5, params=None,
-                   random_state=0, n_repeats=1, exclude_bands=(), n_jobs=-1, overwrite=False):
-    """Supervised baseline: for each OpSim and anomaly class, a classifier (CLASSIFIERS) separates
-    normal (0) from that class (1), unbalanced (no class weights; NaN handled by the trees).
+def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=None, random_state=0, n_repeats=1,
+                   n_jobs=-1, overwrite=False):
+    """Supervised: for each OpSim and anomaly class, a LightGBM classifier separates normal (0)
+    from that class (1), unbalanced (no class weights; NaN handled by the trees).
     Every object is scored out of fold (stratified K-fold), and the anomalies are ranked among
     the normals by the predicted probability, with the same metrics as the IsolationForest
     experiments. Results: <output_dir>/<opsim>/ranks.parquet (models are not kept).
@@ -297,26 +265,23 @@ def run_classifier(features_dir, output_dir, opsims=None, *, classifier="lightgb
     The cross-validation is repeated n_repeats times with different fold splits and classifier
     random states (random_state + repeat), so that the spread over repeats measures the training
     noise: ranks.parquet has a ``repeat`` column, and scores.parquet a ``score_r<repeat>_<class>``
-    column per repeat and class. exclude_bands drops every feature using these bands (a control
-    for which bands carry the signal).
+    column per repeat and class.
     """
     from crazy_u.manifest import code_hash, environment
 
-    description, defaults, package = CLASSIFIERS[classifier]
-    params = {**defaults, **(params or {})}
+    params = {**LIGHTGBM_PARAMS, **(params or {})}
     features_dir, output_dir = Path(features_dir), Path(output_dir)
     opsims = opsims or sorted(p.name for p in features_dir.iterdir() if p.is_dir())
     settings = {
-        "method": description,
+        "method": "LightGBM classifier, normal vs one anomaly class",
         "params": params,
         "n_folds": n_folds,
         "random_state": random_state,
         "n_repeats": n_repeats,
-        "exclude_bands": list(exclude_bands),
-        "features": detection_features(exclude_bands),
-        "nan": "native (sklearn trees)",
+        "features": detection_features(),
+        "nan": "native (LightGBM)",
         "code_hash": code_hash(DETECT_MODULES),
-        **environment((package, "scikit-learn", "numpy")),
+        **environment(("lightgbm", "scikit-learn", "numpy")),
     }
     paths = []
     for opsim in opsims:
@@ -328,7 +293,7 @@ def run_classifier(features_dir, output_dir, opsims=None, *, classifier="lightgb
         frame = load_opsim_features(features_dir, opsim)
         scores = frame[list(SCORE_ID_COLUMNS)].copy()
         rows = []
-        features = detection_features(exclude_bands)
+        features = detection_features()
         columns = {}
         for anomaly_class in anomaly_classes(frame):
             selected = (~frame["is_uv_anomaly"] | (frame["model"] == anomaly_class)).to_numpy()
@@ -337,7 +302,7 @@ def run_classifier(features_dir, output_dir, opsims=None, *, classifier="lightgb
             y = (data["model"] == anomaly_class).to_numpy()
             for repeat in range(n_repeats):
                 state = random_state + repeat
-                probability = _out_of_fold_probability(x, y, classifier, params, n_folds, state, n_jobs)
+                probability = _out_of_fold_probability(x, y, params, n_folds, state, n_jobs)
                 # Most anomalous first: score = -probability, as for the IsolationForest.
                 ranks = tied_anomaly_ranks(np.sort(-probability[~y]), -probability[y])
                 # The normals are scored by each class's models: one column per repeat and class.
@@ -362,19 +327,20 @@ def run_classifier(features_dir, output_dir, opsims=None, *, classifier="lightgb
     return paths
 
 
-def _out_of_fold_probability(x, y, classifier, params, n_folds, random_state, n_jobs):
-    """Out-of-fold probabilities of class 1 from stratified K-fold cross-validation."""
+def _out_of_fold_probability(x, y, params, n_folds, random_state, n_jobs):
+    """Out-of-fold LightGBM probabilities of class 1 from stratified K-fold cross-validation."""
+    import lightgbm
     from sklearn.model_selection import StratifiedKFold
 
     probability = np.empty(len(y))
     folds = list(StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=random_state).split(x, y))
 
     def fit_fold(train, test, threads):
-        model = _make_classifier(classifier, params, random_state, threads)
+        model = lightgbm.LGBMClassifier(random_state=random_state, n_jobs=threads, verbose=-1, **params)
         return test, model.fit(x[train], y[train]).predict_proba(x[test])[:, 1]
 
-    # One model does not keep all cores busy: fit the folds concurrently in threads (the tree
-    # libraries release the GIL), sharing the cores between them.
+    # One model does not keep all cores busy: fit the folds concurrently in threads (LightGBM
+    # releases the GIL), sharing the cores between them.
     cores = os.cpu_count() if n_jobs == -1 else n_jobs
     with ThreadPoolExecutor(max_workers=len(folds)) as pool:
         threads = max(1, cores // len(folds))
@@ -386,7 +352,7 @@ def _out_of_fold_probability(x, y, classifier, params, n_folds, random_state, n_
 def _score_columns(scores, classes):
     """(repeat, n_subsamples, anomaly class, score column) of a scores frame. IsolationForest
     columns score_nsub<N> score every class (repeat 0); classifier columns score_r<repeat>_<class>
-    (or score_<class>, from runs without repeats) their own class only (n_subsamples 0)."""
+    their own class only (n_subsamples 0)."""
     forests = sorted(int(c.removeprefix("score_nsub")) for c in scores if c.startswith("score_nsub"))
     if forests:
         return [(0, n_sub, c, f"score_nsub{n_sub}") for n_sub in forests for c in classes]
@@ -396,8 +362,6 @@ def _score_columns(scores, classes):
             prefix, _, name = column.partition("_r")[2].partition("_")
             if column.startswith("score_r") and prefix.isdigit() and name == c:
                 out.append((int(prefix), 0, c, column))
-        if f"score_{c}" in scores:
-            out.append((0, 0, c, f"score_{c}"))
     return out
 
 
@@ -535,20 +499,6 @@ def read_bootstrap(output_dir):
     if not paths:
         return None
     return pd.concat((pd.read_parquet(path).assign(opsim=path.parent.name) for path in paths), ignore_index=True)
-
-
-def read_results(output_dir):
-    """All result files of a method's output directory as one frame with an ``opsim`` column."""
-    frames = []
-    for path in sorted(Path(output_dir).glob("*/ranks.parquet")):
-        frame = pd.read_parquet(path).assign(opsim=path.parent.name)
-        if "n_subsamples" not in frame:  # methods without a hyperparameter grid: one configuration
-            frame["n_subsamples"] = 0
-        if "repeat" in frame:  # repeated cross-validation: the median over repeats
-            keys = ["opsim", "n_subsamples", "anomaly_class", "n_normal", "n_anomalies"]
-            frame = frame.drop(columns="repeat").groupby(keys, as_index=False).median()
-        frames.append(frame)
-    return pd.concat(frames, ignore_index=True)
 
 
 def read_settings(path):

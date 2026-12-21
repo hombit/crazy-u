@@ -1,0 +1,51 @@
+# The paper's simulation (seed 20261217): all four OpSims, UV twins paired object by object
+# with their parents, uncle-val noise. On Delta it ran as two single-node Slurm jobs of two
+# OpSims each (`opsims = [...]`), with n_jobs set from the measured peak memory per process.
+opsim_dir = "data/opsim"
+output_dir = "output/uonly/lightcurves"
+
+[run]
+backend = "loky"           # "sequential" or "loky"
+n_jobs = -1
+chunk_size = 5000         # the run manifest lists every size: keep them all to resume
+seed = 20261217
+noise = "uncleval"
+pair_twins = true
+twin_fraction = 1.0        # every twin as many objects as its parent
+
+[models.sn_ia_salt3]
+num_samples = 320000
+chunk_size = 5000
+[models.sn_ia_arnett]
+num_samples = 320000
+chunk_size = 5000
+[models.sn_ii]
+num_samples = 160000
+chunk_size = 5000
+[models.lfbot]
+num_samples = 160000
+chunk_size = 5000
+[models.mdwarf_flare]
+num_samples = 1600000      # drawn flares; only the ~13% with a visit within +-1 d are kept
+chunk_size = 50000
+[models.tde]
+num_samples = 320000
+chunk_size = 1000
+[models.slsn]
+num_samples = 160000
+chunk_size = 2000
+[models.agn]
+num_samples = 10000
+chunk_size = 500
+
+# UV twins and other rare populations
+[models.sn_ia_salt3_early_uv]
+[models.sn_ii_shock_cooling]
+[models.unnova]
+[models.ldwarf_flare]
+[models.tde_uv]
+[models.slsn_uv]
+[models.clagn]
+
+[features]
+n_jobs = -1
