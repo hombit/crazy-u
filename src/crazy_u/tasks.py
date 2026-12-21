@@ -24,9 +24,6 @@ one interface, which crazy_u.runner relies on: a picklable object with ``label``
 ``output_path`` and ``run(overwrite=False) -> output_path``, which skips finished outputs.
 """
 
-# Modules whose code determines the simulation outputs: their hash goes into the manifest.
-SIM_MODULES = ("effects", "lfbot", "models", "opsims", "rates", "tasks")
-
 import hashlib
 import logging
 import math
@@ -38,6 +35,9 @@ import numpy as np
 
 from crazy_u.models import get_model
 from crazy_u.opsims import load_survey
+
+# Modules whose code determines the simulation outputs: their hash goes into the manifest.
+SIM_MODULES = ("effects", "lfbot", "models", "opsims", "rates", "tasks")
 
 logger = logging.getLogger(__name__)
 

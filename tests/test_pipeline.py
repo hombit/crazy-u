@@ -115,3 +115,23 @@ def test_paired_twins(opsim_dir, tmp_path):
     with pytest.raises(ValueError, match="pair_twins"):
         make_tasks({"tde": 6, "tde_uv": 5}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path, chunk_size=3,
                    pair_twins=True)
+
+
+def test_simulation_regression(opsim_dir, tmp_path):
+    """Pinned values of a small SALT3 run and its paired twin: any change to what the simulation
+    produces for a given seed fails here. Change the numbers only for an intended model change."""
+    tasks = make_tasks({"sn_ia_salt3": 5, "sn_ia_salt3_early_uv": 5}, ["fake_a"], opsim_dir=opsim_dir,
+                       output_dir=tmp_path, chunk_size=5, base_seed=20261217, pair_twins=True)
+    done, failed = run_tasks(tasks, backend="sequential")
+    assert not failed, failed[0][1]
+    first = {path.parent.name: pd.read_parquet(path).iloc[0] for _, path in done}
+    # model: (redshift, first noisy flux, peak noiseless flux) of the first object
+    expected = {
+        "sn_ia_salt3": (0.16547378088973874, 89.84291189879367, 32325.107914307624),
+        "sn_ia_salt3_early_uv": (0.16547378088973874, 225.2323982087882, 32325.107914307624),
+    }
+    for model, (z, flux, peak) in expected.items():
+        row = first[model]
+        lc = row["lightcurve"]
+        np.testing.assert_allclose([row["z"], lc["flux"][0], np.max(lc["flux_perfect"])], [z, flux, peak],
+                                   rtol=1e-6, err_msg=model)

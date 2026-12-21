@@ -459,7 +459,7 @@ def _bootstrap_recalls(anomalies_sorted, normal_sorted, cumulative, n_normal, ti
     anomalies up to the largest budget's (or k's) normal need to be counted.
     """
     ks = np.array([normal_budget(f, n_normal) for f in NORMAL_FRACTIONS])
-    j = np.searchsorted(cumulative, max(ks.max(), max(TOP_K)), side="left")  # cumulative[j] >= that
+    j = np.searchsorted(cumulative, max(ks.max(), *TOP_K), side="left")  # cumulative[j] >= that
     a = anomalies_sorted
     if 1 <= j <= len(normal_sorted):
         a = a[: np.searchsorted(a, normal_sorted[j - 1], side="right")]

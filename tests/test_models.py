@@ -24,12 +24,13 @@ def _mid_prior(name):
     from crazy_u.models import PRIORS
 
     out = {}
-    for key, value in PRIORS[name].items():
-        if isinstance(value, tuple):
-            dist, kw = value
+    for key, prior in PRIORS[name].items():
+        if isinstance(prior, tuple):
+            dist, kw = prior
             assert dist == "uniform", key
-            value = 0.5 * (kw["low"] + kw["high"])
-        out[key] = value
+            out[key] = 0.5 * (kw["low"] + kw["high"])
+        else:
+            out[key] = prior
     return out
 
 
@@ -82,8 +83,8 @@ def test_fast_lfbot_matches_parent_solver():
         state = model.sample_parameters(num_samples=1, rng_info=np.random.default_rng(seed))
         _, slow_ref = LFBOTModel._fbot_luminosity(model, grid, state)
         _, fast = model._fbot_luminosity(times, state)
-        for ref, new in zip(slow_ref, fast):
-            ref = ref[1:-1]
+        for ref_padded, new in zip(slow_ref, fast):
+            ref = ref_padded[1:-1]
             keep = ref > 1e-6 * ref.max()
             # Both solvers use rtol=1e-6 per step but integrate different variables (log t here),
             # so far below the peak they agree to ~1e-4 relative, depending on the scipy version;

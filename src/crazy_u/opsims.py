@@ -5,9 +5,9 @@ with network access, writing into a directory shared by all workers, so that wor
 race to download the same ~0.7 GB file.
 """
 
+import subprocess
 from functools import lru_cache
 from pathlib import Path
-import subprocess
 
 _S3DF = "https://s3df.slac.stanford.edu/data/rubin/sim-data/sims_featureScheduler_runs5.3"
 
@@ -62,7 +62,7 @@ def prefetch(names, opsim_dir, force=False):
             print(f"{path}: downloading {OPSIM_URLS[name]}")
             cmd = ["curl", "--fail", "--location", "--retry", "3", "--continue-at", "-",
                    "--output", str(part), OPSIM_URLS[name]]
-            if subprocess.run(cmd).returncode != 0:
+            if subprocess.run(cmd, check=False).returncode != 0:
                 raise RuntimeError(f"curl failed for {OPSIM_URLS[name]}; partial file kept at {part}")
             part.rename(path)
         paths.append(path)

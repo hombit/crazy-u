@@ -22,7 +22,6 @@ from astropy import units as u
 from lightcurvelynx.astro_utils.black_body import eval_blackbody_aa_k
 from lightcurvelynx.models.lfbot_model import LFBOTModel
 
-
 _ODE_START_S = 10.0  # rest-frame seconds after t0; the engine output before that is negligible
 
 

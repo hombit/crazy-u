@@ -1,16 +1,16 @@
 import pickle
 
 import numpy as np
-import pytest
 import pandas as pd
+import pytest
 
 from crazy_u.detect import (
     anomaly_ranks,
     detection_features,
     rank_metrics,
-    tied_anomaly_ranks,
     read_settings,
     run_isolation_forest,
+    tied_anomaly_ranks,
 )
 from crazy_u.features import feature_names
 

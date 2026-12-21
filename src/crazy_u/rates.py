@@ -12,9 +12,9 @@ still reaches u ~ 23.5 in a single LSST visit: beyond it the u band sees nothing
 anomaly is invisible by construction. R0 does not affect the shape; it is kept for reference.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Callable
+from functools import cache
 
 import numpy as np
 from astropy.cosmology import Planck18
@@ -68,7 +68,7 @@ def _grid(spec, n=2000):
     return z, integrand
 
 
-@lru_cache(maxsize=None)
+@cache
 def redshift_pdf(rate_class):
     """Normalised redshift PDF of the events of a class, as an (z, pdf) pair of arrays."""
     z, integrand = _grid(RATES[rate_class])

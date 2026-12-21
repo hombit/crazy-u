@@ -19,10 +19,11 @@ cadences, not to predict counts.
 Sign convention: "+X u" (X mag brighter in the UV) is uv_delta_mag = -X.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 import numpy as np
+
 
 @dataclass(frozen=True)
 class ModelSpec:

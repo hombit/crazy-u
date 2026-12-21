@@ -41,8 +41,16 @@ import numpy as np
 import pandas as pd
 
 from crazy_u.detect import (
-    SCORE_ID_COLUMNS, TOP_K, _fill_nan, _write_parquet, anomaly_classes, detection_features, list_opsims,
-    load_opsim_features, nan_fill_values, top_metric,
+    SCORE_ID_COLUMNS,
+    TOP_K,
+    _fill_nan,
+    _write_parquet,
+    anomaly_classes,
+    detection_features,
+    list_opsims,
+    load_opsim_features,
+    nan_fill_values,
+    top_metric,
 )
 
 logger = logging.getLogger(__name__)
