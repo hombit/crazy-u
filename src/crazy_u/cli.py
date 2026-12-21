@@ -46,11 +46,13 @@ def load_config(path):
     return config
 
 
-def cmd_prefetch(config, args):
+def cmd_prefetch(args):
     from crazy_u.models import prefetch_model_data
 
+    config = load_config(args.config) if args.config else {"opsims": list(DEFAULT_OPSIMS), "opsim_dir": "data/opsim"}
     prefetch(config["opsims"], config["opsim_dir"], force=args.force)
     prefetch_model_data()
+    return 0
 
 
 def resolve_counts(models_config, twin_fraction=TWIN_FRACTION):
@@ -128,17 +130,21 @@ def status_report(config):
     return "\n".join(lines)
 
 
-def cmd_status(config, args):
+def cmd_status(args):
     import time
 
-    while True:
-        report = status_report(config)
-        if args.watch:
-            print("\033[2J\033[H" + time.strftime("%H:%M:%S") + f"  (every {args.watch:g} s, Ctrl-C to stop)\n")
-        print(report, flush=True)
-        if not args.watch:
-            return 0
-        time.sleep(args.watch)
+    config = load_config(args.config)
+    try:
+        while True:
+            report = status_report(config)
+            if args.watch:
+                print("\033[2J\033[H" + time.strftime("%H:%M:%S") + f"  (every {args.watch:g} s, Ctrl-C to stop)\n")
+            print(report, flush=True)
+            if not args.watch:
+                return 0
+            time.sleep(args.watch)
+    except KeyboardInterrupt:
+        return 0
 
 
 # One thread per process for JAX (EzTaoX): set before the workers start, which inherit it.
@@ -152,7 +158,8 @@ def _single_thread_jax():
     os.environ["XLA_FLAGS"] = " ".join(flags + [f for f in SINGLE_THREAD_XLA_FLAGS if f not in flags])
 
 
-def cmd_run(config, args):
+def cmd_run(args):
+    config = load_config(args.config)
     _single_thread_jax()
     run = config.get("run", {})
     settings = run_settings(config)
@@ -190,13 +197,15 @@ def features_dir(config):
     return Path(config.get("features", {}).get("output_dir", default))
 
 
-def cmd_features(config, args):
+def cmd_features(args):
     from crazy_u.features import (
         FEATURE_MODULES,
         feature_names,
         read_manifest,
         write_run_features,
     )
+
+    config = load_config(args.config)
 
     seed = config.get("run", {}).get("seed", 0)
     n_jobs = config.get("features", {}).get("n_jobs", -1)
@@ -263,6 +272,22 @@ def cmd_bootstrap(args):
     return 0
 
 
+def cmd_list_models(args):
+    for name, spec in MODELS.items():
+        twin = f" [twin of {spec.twin_of}]" if spec.twin_of else ""
+        print(f"{name}{twin}: {(spec.factory.__doc__ or '').strip().splitlines()[0]}")
+    return 0
+
+
+def _add_detection_args(p, method, n_jobs_help=None):
+    """Arguments the detection commands share: where to read and write, which OpSims, n_jobs, overwrite."""
+    p.add_argument("--features-dir", default=FEATURES_DIR)
+    p.add_argument("--output-dir", default=f"{DETECTION_DIR}/{method}")
+    p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
+    p.add_argument("--n-jobs", type=int, default=-1, help=n_jobs_help)
+    p.add_argument("--overwrite", action="store_true")
+
+
 def cmd_classifier(args):
     from crazy_u.detect import run_classifier
 
@@ -275,30 +300,29 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="crazy-u-sim")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("prefetch", help="download the OpSims into the config's opsim_dir, and model data")
+    p.set_defaults(func=cmd_prefetch)
     p.add_argument("config", nargs="?", help="config file (default: all OpSims into data/opsim)")
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("run", help="run the simulations")
+    p.set_defaults(func=cmd_run)
     p.add_argument("config")
     p.add_argument("--overwrite", action="store_true", help="re-simulate finished chunks")
     p.add_argument("--force-resume", action="store_true",
                    help="keep finished chunks even if the code or settings changed since they were made")
     p = sub.add_parser("features", help="extract light-curve features: one file per OpSim and seed")
+    p.set_defaults(func=cmd_features)
     p.add_argument("config")
     p.add_argument("--overwrite", action="store_true", help="recompute existing feature files")
     p = sub.add_parser("isoforest", help="IsolationForests trained on normal classes, ranks of each anomaly class")
-    p.add_argument("--features-dir", default=FEATURES_DIR)
-    p.add_argument("--output-dir", default=f"{DETECTION_DIR}/isoforest")
-    p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
+    p.set_defaults(func=cmd_isoforest)
+    _add_detection_args(p, "isoforest")
     p.add_argument("--n-trees", type=int, default=5000)
     p.add_argument("--n-subsamples", type=int, nargs="+",
                    help="one forest per value (default: detect.N_SUBSAMPLES, 64 to 65536)")
     p.add_argument("--seed", type=int, default=0, help="random seed of the forests")
-    p.add_argument("--n-jobs", type=int, default=-1)
-    p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("aadforest", help="AADForest trained on normal classes, simulated expert per anomaly class")
-    p.add_argument("--features-dir", default=FEATURES_DIR)
-    p.add_argument("--output-dir", default=f"{DETECTION_DIR}/aadforest")
-    p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
+    p.set_defaults(func=cmd_aadforest)
+    _add_detection_args(p, "aadforest", n_jobs_help="parallel experiments")
     p.add_argument("--contamination", type=float, default=1e-3, help="anomalies in the pool per normal object")
     p.add_argument("--n-queries", type=int, default=1000)
     p.add_argument("--n-repeats", type=int, default=5, help="repeats: forest, anomaly subsample, known examples")
@@ -308,57 +332,33 @@ def main(argv=None):
     p.add_argument("--n-subsamples", type=int, default=256)
     p.add_argument("--prior-influence", type=float, default=1.0)
     p.add_argument("--seed", type=int, default=0, help="random seed of the forest and the subsamples")
-    p.add_argument("--n-jobs", type=int, default=-1, help="parallel experiments")
-    p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("classifier", help="supervised: a LightGBM classifier, normal vs each anomaly class")
-    p.add_argument("--features-dir", default=FEATURES_DIR)
-    p.add_argument("--output-dir", default=f"{DETECTION_DIR}/lightgbm")
-    p.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
+    p.set_defaults(func=cmd_classifier)
+    _add_detection_args(p, "lightgbm")
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--n-repeats", type=int, default=5,
                    help="cross-validation repeats with other folds and random states (training noise)")
-    p.add_argument("--n-jobs", type=int, default=-1)
-    p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("bootstrap", help="bootstrap replicates of a detection results directory's metrics")
+    p.set_defaults(func=cmd_bootstrap)
     p.add_argument("results_dir")
     p.add_argument("--n-boot", type=int, default=1000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--n-jobs", type=int, default=-1)
     p.add_argument("--overwrite", action="store_true")
     p = sub.add_parser("plot-recall", help="recall per rare population and OpSim vs baseline (the paper figure)")
+    p.set_defaults(func=cmd_plot_recall)
     p.add_argument("results_dir")
     p.add_argument("output", help="figure path; the suffix sets the format")
     p.add_argument("--baseline", help="OpSim to compare with (default: the one named baseline*)")
     p = sub.add_parser("status", help="show how many chunks of a run are finished")
+    p.set_defaults(func=cmd_status)
     p.add_argument("config")
     p.add_argument("--watch", type=float, default=0, metavar="SECONDS", help="refresh every SECONDS")
-    sub.add_parser("list-models")
+    sub.add_parser("list-models", help="the registered models, with their twins").set_defaults(func=cmd_list_models)
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if args.command == "list-models":
-        for name, spec in MODELS.items():
-            twin = f" [twin of {spec.twin_of}]" if spec.twin_of else ""
-            print(f"{name}{twin}: {(spec.factory.__doc__ or '').strip().splitlines()[0]}")
-        return 0
-    without_config = {"isoforest": cmd_isoforest, "classifier": cmd_classifier, "aadforest": cmd_aadforest,
-                      "bootstrap": cmd_bootstrap, "plot-recall": cmd_plot_recall}
-    if args.command in without_config:
-        return without_config[args.command](args)
-    if args.command == "prefetch" and args.config is None:
-        config = {"opsims": list(DEFAULT_OPSIMS), "opsim_dir": "data/opsim"}
-    else:
-        config = load_config(args.config)
-    if args.command == "prefetch":
-        return cmd_prefetch(config, args)
-    if args.command == "status":
-        try:
-            return cmd_status(config, args)
-        except KeyboardInterrupt:
-            return 0
-    if args.command == "features":
-        return cmd_features(config, args)
-    return cmd_run(config, args)
+    return args.func(args)
 
 
 if __name__ == "__main__":

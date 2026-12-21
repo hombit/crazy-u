@@ -37,7 +37,7 @@ from crazy_u.models import get_model
 from crazy_u.opsims import load_survey
 
 # Modules whose code determines the simulation outputs: their hash goes into the manifest.
-SIM_MODULES = ("effects", "lfbot", "models", "opsims", "rates", "tasks")
+SIM_MODULES = ("agn", "effects", "lfbot", "models", "opsims", "rates", "tasks")
 
 logger = logging.getLogger(__name__)
 

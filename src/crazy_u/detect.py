@@ -37,8 +37,12 @@ reference times, which only say when an object happened.
 import json
 import logging
 import os
+import pickle
+import re
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -50,11 +54,55 @@ from crazy_u.features import feature_names
 
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------------------------
+# Settings and column names
+
 # Modules whose code determines the detection outputs: their hash goes into the metadata.
 DETECT_MODULES = ("detect", "features")
 SETTINGS_KEY = b"crazy_u_detect"
 # Columns identifying an object in the scores files.
 SCORE_ID_COLUMNS = ("seed", "object_id", "model", "is_uv_anomaly")
+
+# Follow-up budgets: fractions of the normal objects flagged (the most anomalous-looking).
+NORMAL_FRACTIONS = (1e-4, 3e-4, 1e-3, 3e-3, 1e-2)
+# Top of the ranked list (normals and anomalies together) an expert would look at.
+TOP_K = (100, 1000)
+# IsolationForest subsample sizes: one forest per value.
+N_SUBSAMPLES = (64, 256, 1024, 4096, 1 << 14, 1 << 16)
+LIGHTGBM_PARAMS = {"n_estimators": 300, "learning_rate": 0.05, "num_leaves": 63}
+BOOTSTRAP_BLOCK = 10  # replicates per parallel task; fixed, so results do not depend on n_jobs
+
+
+def recall_metric(fraction):
+    """Column name of the recall at a normal budget, e.g. recall_at_0.001_normals."""
+    return f"recall_at_{fraction:g}_normals"
+
+
+def top_metric(k):
+    """Column name of the share of anomalies among the k top-ranked objects, e.g. frac_anomalies_top100."""
+    return f"frac_anomalies_top{k}"
+
+
+RECALL_METRICS = tuple(recall_metric(f) for f in NORMAL_FRACTIONS)
+TOP_METRICS = tuple(top_metric(k) for k in TOP_K)
+
+
+def forest_score_column(n_subsamples):
+    """scores.parquet column of the IsolationForest with this subsample size: it scores every class."""
+    return f"score_nsub{n_subsamples}"
+
+
+def classifier_score_column(repeat, anomaly_class):
+    """scores.parquet column of one classifier repeat: it scores the normals and its own class."""
+    return f"score_r{repeat}_{anomaly_class}"
+
+
+_FOREST_COLUMN = re.compile(r"score_nsub(\d+)")
+_CLASSIFIER_COLUMN = re.compile(r"score_r(\d+)_(.+)")
+
+
+# ---------------------------------------------------------------------------------------------
+# Features
 
 
 def detection_features():
@@ -62,12 +110,17 @@ def detection_features():
     return [name for name in feature_names() if not name.startswith("bazin_fit_reference_time_")]
 
 
+def list_opsims(features_dir, opsims=None):
+    """opsims if given, else every OpSim directory in features_dir."""
+    return opsims or sorted(p.name for p in Path(features_dir).iterdir() if p.is_dir())
+
+
 def load_opsim_features(features_dir, opsim, columns=None):
     """Features of all seeds of one OpSim: <features_dir>/<opsim>/seed*.parquet."""
     paths = sorted((Path(features_dir) / opsim).glob("seed*.parquet"))
     if not paths:
         raise FileNotFoundError(f"no feature files in {Path(features_dir) / opsim}")
-    columns = columns or ["seed", "object_id", "model", "is_uv_anomaly", *detection_features()]
+    columns = columns or [*SCORE_ID_COLUMNS, *detection_features()]
     return pd.concat((pd.read_parquet(path, columns=columns) for path in paths), ignore_index=True)
 
 
@@ -76,68 +129,42 @@ def anomaly_classes(frame):
     return sorted(frame.loc[frame["is_uv_anomaly"], "model"].unique())
 
 
-def _fill_nan(x, fill):
-    """x (float32, n_objects x n_features) with NaN replaced by the per-feature fill values."""
-    return np.where(np.isnan(x), fill.astype(x.dtype), x)
-
-
 def nan_fill_values(x):
     """Per-feature medians of x ignoring NaN (0 for a feature NaN for all objects)."""
     medians = np.nanmedian(x, axis=0)
     return np.where(np.isnan(medians), 0.0, medians)
 
 
-def train_forest(x_normal, fill, *, n_trees, n_subsamples, random_seed, n_jobs=-1):
-    """An IsolationForest trained on (NaN-filled) normal objects, as a picklable dict."""
-    from coniferest.isoforest import IsolationForest
-
-    forest = IsolationForest(n_trees=n_trees, n_subsamples=n_subsamples, random_seed=random_seed, n_jobs=n_jobs)
-    forest.fit(_fill_nan(x_normal, fill))
-    return {"forest": forest, "features": detection_features(), "fill": fill, "random_seed": random_seed,
-            "n_subsamples": n_subsamples, "n_trees": n_trees}
+def fill_nan(x, fill):
+    """x (float32, n_objects x n_features) with NaN replaced by the per-feature fill values."""
+    return np.where(np.isnan(x), fill.astype(x.dtype), x)
 
 
-def score(model, x):
-    """IsolationForest scores of raw feature rows: lower is more anomalous."""
-    return model["forest"].score_samples(_fill_nan(x, model["fill"]))
-
-
-def anomaly_ranks(normal_scores_sorted, anomaly_scores):
-    """1-based ranks of the anomalies, best first, among the normals plus these anomalies.
-
-    The k-th best anomaly (k = 1, 2, ...) is preceded by the normals scoring lower than it
-    and by k - 1 anomalies.
-    """
-    a = np.sort(anomaly_scores)
-    return np.searchsorted(normal_scores_sorted, a, side="left") + np.arange(1, len(a) + 1)
-
-
-# Follow-up budgets: fractions of the normal objects flagged (the most anomalous-looking).
-NORMAL_FRACTIONS = (1e-4, 3e-4, 1e-3, 3e-3, 1e-2)
-
-
-def recall_metric(fraction):
-    """Column name of the recall at a normal budget, e.g. recall_at_0.001_normals."""
-    return f"recall_at_{fraction:g}_normals"
-
-
-RECALL_METRICS = tuple(recall_metric(f) for f in NORMAL_FRACTIONS)
-
-# Top of the ranked list (normals and anomalies together) an expert would look at.
-TOP_K = (100, 1000)
-
-
-def top_metric(k):
-    """Column name of the share of anomalies among the k top-ranked objects, e.g. frac_anomalies_top100."""
-    return f"frac_anomalies_top{k}"
-
-
-TOP_METRICS = tuple(top_metric(k) for k in TOP_K)
+# ---------------------------------------------------------------------------------------------
+# Metrics
 
 
 def normal_budget(fraction, n_normal):
     """Number of normals flagged at a budget: ceil(fraction * n_normal), at least 1."""
     return max(1, int(np.ceil(fraction * n_normal)))
+
+
+def anomaly_ranks(normal_scores_sorted, anomaly_scores, ties="none", cumulative=None):
+    """1-based ranks of the anomalies, best first, among the normals plus these anomalies.
+
+    The k-th best anomaly (k = 1, 2, ...) is preceded by k - 1 anomalies and by the normals
+    scoring lower than it. With ties="half", normals scoring the same count half (classifier
+    probabilities tie a lot). cumulative weighs the normals, for the bootstrap: cumulative[i]
+    is the number of resampled normals among the i lowest-scoring ones (default: each once).
+    """
+    a = np.sort(anomaly_scores)
+    left = np.searchsorted(normal_scores_sorted, a, side="left")
+    below = left if cumulative is None else cumulative[left]
+    if ties == "half":
+        right = np.searchsorted(normal_scores_sorted, a, side="right")
+        equal = right - below if cumulative is None else cumulative[right] - below
+        below = below + 0.5 * equal
+    return below + np.arange(1, len(a) + 1)
 
 
 def rank_metrics(ranks, n_normal):
@@ -163,9 +190,55 @@ def rank_metrics(ranks, n_normal):
     }
 
 
-def list_opsims(features_dir, opsims=None):
-    """opsims if given, else every OpSim directory in features_dir."""
-    return opsims or sorted(p.name for p in Path(features_dir).iterdir() if p.is_dir())
+# ---------------------------------------------------------------------------------------------
+# Files
+
+
+@contextmanager
+def atomic_path(path):
+    """A temporary path next to path, renamed to path when the block succeeds: a stopped run
+    never leaves a partial file that a resumed run would take for a finished one."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp{path.suffix}")
+    yield tmp
+    tmp.rename(path)
+
+
+def write_parquet(path, frame, settings):
+    """frame to path, with settings in the metadata."""
+    table = pa.Table.from_pandas(frame, preserve_index=False)
+    with atomic_path(path) as tmp:
+        pq.write_table(table.replace_schema_metadata({SETTINGS_KEY: json.dumps(settings, sort_keys=True)}), tmp)
+    logger.info(f"Wrote {path}")
+
+
+def read_settings(path):
+    """The settings stored in a result file's metadata."""
+    return json.loads(pq.read_schema(path).metadata[SETTINGS_KEY])
+
+
+def load_or_train(path, train, expected, overwrite=False):
+    """A trained forest, as a dict, pickled at path: train() makes it, unless path holds one
+    whose settings (keys of expected; fill compared as arrays) match. A stored forest with other
+    settings is an error, unless overwrite, which retrains."""
+    path = Path(path)
+    if path.exists() and not overwrite:
+        with open(path, "rb") as f:
+            model = pickle.load(f)
+        differ = [key for key, value in expected.items()
+                  if not (np.array_equal(model.get(key), value) if key == "fill" else model.get(key) == value)]
+        if differ:
+            raise SystemExit(f"{path} was trained with other {', '.join(differ)}: use --overwrite")
+        return model
+    model = train()
+    with atomic_path(path) as tmp, open(tmp, "wb") as f:
+        pickle.dump(model, f, protocol=pickle.HIGHEST_PROTOCOL)
+    return model
+
+
+# ---------------------------------------------------------------------------------------------
+# The loop the methods share
 
 
 def _metric_row(setting, anomaly_class, ranks, n_normal):
@@ -195,86 +268,13 @@ def _run_per_opsim(features_dir, output_dir, opsims, settings, *, ties, overwrit
         columns, rows = evaluate(frame, path.parent)
         scores = pd.concat([frame[list(SCORE_ID_COLUMNS)], pd.DataFrame(columns, index=frame.index)], axis=1)
         metadata = {**settings, "opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
-        _write_parquet(path.with_name("scores.parquet"), scores, {**metadata, "ties": ties})
-        _write_parquet(path, pd.DataFrame(rows), metadata)
+        write_parquet(path.with_name("scores.parquet"), scores, {**metadata, "ties": ties})
+        write_parquet(path, pd.DataFrame(rows), metadata)
     return paths
 
 
-def _load_or_train(path, x_normal, fill, **kwargs):
-    import pickle
-
-    if path.exists():
-        with open(path, "rb") as f:
-            return pickle.load(f)
-    model = train_forest(x_normal, fill, **kwargs)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with open(tmp, "wb") as f:
-        pickle.dump(model, f, protocol=pickle.HIGHEST_PROTOCOL)
-    tmp.rename(path)
-    return model
-
-
-N_SUBSAMPLES = (64, 256, 1024, 4096, 1 << 14, 1 << 16)
-
-
-def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=N_SUBSAMPLES, n_trees=5000,
-                         random_seed=0, n_jobs=-1, overwrite=False):
-    """IsolationForest experiments: one forest per n_subsamples value, trained on normal
-    objects, evaluated on each anomaly class; one result file per OpSim."""
-    from crazy_u.manifest import code_hash, environment
-
-    settings = {
-        "method": "IsolationForest trained on normal classes",
-        "n_subsamples": list(n_subsamples),
-        "n_trees": n_trees,
-        "random_seed": random_seed,
-        "features": detection_features(),
-        "nan": "median of the normal objects",
-        "code_hash": code_hash(DETECT_MODULES),
-        **environment(("coniferest", "numpy")),
-    }
-
-    def evaluate(frame, opsim_dir):
-        normal = ~frame["is_uv_anomaly"].to_numpy()
-        x = frame[settings["features"]].to_numpy(dtype=np.float32)
-        fill = nan_fill_values(x[normal])
-        model_column = frame["model"].to_numpy()
-        columns, rows = {}, []
-        for n_sub in n_subsamples:
-            model = _load_or_train(opsim_dir / "forests" / f"nsub{n_sub}.pkl", x[normal], fill,
-                                   n_trees=n_trees, n_subsamples=n_sub, random_seed=random_seed, n_jobs=n_jobs)
-            object_scores = columns[f"score_nsub{n_sub}"] = score(model, x)
-            normal_scores = np.sort(object_scores[normal])
-            for anomaly_class in anomaly_classes(frame):
-                ranks = anomaly_ranks(normal_scores, object_scores[model_column == anomaly_class])
-                rows.append(_metric_row({"n_subsamples": n_sub}, anomaly_class, ranks, len(normal_scores)))
-            logger.info(f"{opsim_dir.name}: n_subsamples={n_sub} done")
-        return columns, rows
-
-    return _run_per_opsim(features_dir, output_dir, opsims, settings, ties="none", overwrite=overwrite,
-                          evaluate=evaluate)
-
-
-def _write_parquet(path, frame, settings):
-    """frame to path (through a temporary file), with settings in the metadata."""
-    table = pa.Table.from_pandas(frame, preserve_index=False)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    pq.write_table(table.replace_schema_metadata({SETTINGS_KEY: json.dumps(settings, sort_keys=True)}), tmp)
-    tmp.rename(path)
-    logger.info(f"Wrote {path}")
-
-
-def tied_anomaly_ranks(normal_scores_sorted, anomaly_scores):
-    """anomaly_ranks with ties to normal scores counted half (classifier probabilities tie a lot)."""
-    a = np.sort(anomaly_scores)
-    below = np.searchsorted(normal_scores_sorted, a, side="left")
-    equal = np.searchsorted(normal_scores_sorted, a, side="right") - below
-    return below + 0.5 * equal + np.arange(1, len(a) + 1)
-
-
-LIGHTGBM_PARAMS = {"n_estimators": 300, "learning_rate": 0.05, "num_leaves": 63}
+# ---------------------------------------------------------------------------------------------
+# LightGBM classifier (the paper's method)
 
 
 def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=None, random_state=0, n_repeats=1,
@@ -316,8 +316,8 @@ def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=N
             for repeat in range(n_repeats):
                 probability = _out_of_fold_probability(x, y, params, n_folds, random_state + repeat, n_jobs)
                 # Most anomalous first: score = -probability, as for the IsolationForest.
-                ranks = tied_anomaly_ranks(np.sort(-probability[~y]), -probability[y])
-                column = columns[f"score_r{repeat}_{anomaly_class}"] = np.full(len(frame), np.nan)
+                ranks = anomaly_ranks(np.sort(-probability[~y]), -probability[y], ties="half")
+                column = columns[classifier_score_column(repeat, anomaly_class)] = np.full(len(frame), np.nan)
                 column[selected] = -probability
                 rows.append(_metric_row({"repeat": repeat}, anomaly_class, ranks, int((~y).sum())))
                 logger.info(f"{opsim_dir.name} / {anomaly_class} / repeat {repeat}: recall at 0.1% of normals "
@@ -351,23 +351,83 @@ def _out_of_fold_probability(x, y, params, n_folds, random_state, n_jobs):
     return probability
 
 
+# ---------------------------------------------------------------------------------------------
+# IsolationForest
+
+
+def train_forest(x_normal, fill, *, n_trees, n_subsamples, random_seed, n_jobs=-1):
+    """An IsolationForest trained on (NaN-filled) normal objects, as a picklable dict."""
+    from coniferest.isoforest import IsolationForest
+
+    forest = IsolationForest(n_trees=n_trees, n_subsamples=n_subsamples, random_seed=random_seed, n_jobs=n_jobs)
+    forest.fit(fill_nan(x_normal, fill))
+    return {"forest": forest, "features": detection_features(), "fill": fill, "random_seed": random_seed,
+            "n_subsamples": n_subsamples, "n_trees": n_trees}
+
+
+def score(model, x):
+    """IsolationForest scores of raw feature rows: lower is more anomalous."""
+    return model["forest"].score_samples(fill_nan(x, model["fill"]))
+
+
+def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=N_SUBSAMPLES, n_trees=5000,
+                         random_seed=0, n_jobs=-1, overwrite=False):
+    """IsolationForest experiments: one forest per n_subsamples value, trained on normal
+    objects, evaluated on each anomaly class; one result file per OpSim."""
+    from crazy_u.manifest import code_hash, environment
+
+    settings = {
+        "method": "IsolationForest trained on normal classes",
+        "n_subsamples": list(n_subsamples),
+        "n_trees": n_trees,
+        "random_seed": random_seed,
+        "features": detection_features(),
+        "nan": "median of the normal objects",
+        "code_hash": code_hash(DETECT_MODULES),
+        **environment(("coniferest", "numpy")),
+    }
+
+    def evaluate(frame, opsim_dir):
+        normal = ~frame["is_uv_anomaly"].to_numpy()
+        x = frame[settings["features"]].to_numpy(dtype=np.float32)
+        fill = nan_fill_values(x[normal])
+        model_column = frame["model"].to_numpy()
+        columns, rows = {}, []
+        for n_sub in n_subsamples:
+            forest_settings = {"n_trees": n_trees, "n_subsamples": n_sub, "random_seed": random_seed}
+            model = load_or_train(
+                opsim_dir / "forests" / f"nsub{n_sub}.pkl",
+                partial(train_forest, x[normal], fill, n_jobs=n_jobs, **forest_settings),
+                {**forest_settings, "features": settings["features"], "fill": fill}, overwrite=overwrite)
+            object_scores = columns[forest_score_column(n_sub)] = score(model, x)
+            normal_scores = np.sort(object_scores[normal])
+            for anomaly_class in anomaly_classes(frame):
+                ranks = anomaly_ranks(normal_scores, object_scores[model_column == anomaly_class])
+                rows.append(_metric_row({"n_subsamples": n_sub}, anomaly_class, ranks, len(normal_scores)))
+            logger.info(f"{opsim_dir.name}: n_subsamples={n_sub} done")
+        return columns, rows
+
+    return _run_per_opsim(features_dir, output_dir, opsims, settings, ties="none", overwrite=overwrite,
+                          evaluate=evaluate)
+
+
+# ---------------------------------------------------------------------------------------------
+# Bootstrap
+
+
 def _score_columns(scores, classes):
     """(repeat, n_subsamples, anomaly class, score column) of a scores frame. IsolationForest
-    columns score_nsub<N> score every class (repeat 0); classifier columns score_r<repeat>_<class>
-    their own class only (n_subsamples 0)."""
-    forests = sorted(int(c.removeprefix("score_nsub")) for c in scores if c.startswith("score_nsub"))
+    columns score every class (repeat 0); classifier columns their own class only (n_subsamples 0)."""
+    forests = sorted(int(m[1]) for c in scores if (m := _FOREST_COLUMN.fullmatch(c)))
     if forests:
-        return [(0, n_sub, c, f"score_nsub{n_sub}") for n_sub in forests for c in classes]
+        return [(0, n_sub, c, forest_score_column(n_sub)) for n_sub in forests for c in classes]
     out = []
     for c in classes:
         for column in scores:
-            prefix, _, name = column.partition("_r")[2].partition("_")
-            if column.startswith("score_r") and prefix.isdigit() and name == c:
-                out.append((int(prefix), 0, c, column))
+            m = _CLASSIFIER_COLUMN.fullmatch(column)
+            if m and m[2] == c:
+                out.append((int(m[1]), 0, c, column))
     return out
-
-
-BOOTSTRAP_BLOCK = 10  # replicates per parallel task; fixed, so results do not depend on n_jobs
 
 
 def bootstrap_metrics(scores, n_boot=1000, random_seed=0, ties="none", n_jobs=-1):
@@ -377,7 +437,8 @@ def bootstrap_metrics(scores, n_boot=1000, random_seed=0, ties="none", n_jobs=-1
     separately (keeping their numbers), shared by all score columns, so that the best forest
     of a replicate is chosen on the same sample. Normals enter through their resampling
     counts: the rank of an anomaly is the number of resampled normals scoring lower (ties
-    count half if ties == "half"), plus its place among the resampled anomalies.
+    count half if ties == "half"), plus its place among the resampled anomalies; the metrics
+    are then rank_metrics, as for the point estimates.
     Classifier repeats (cross-validation with other folds and random states) are evaluated on
     the same resamplings, so the spread over replicates and repeats together includes the
     training noise. Returns a frame: replicate, repeat, n_subsamples, anomaly_class, n_normal,
@@ -420,7 +481,6 @@ def bootstrap_metrics(scores, n_boot=1000, random_seed=0, ties="none", n_jobs=-1
 def _bootstrap_block(rng, replicates, sorted_normals, anomalies, columns, classes, n_normal, ties):
     """Rows of bootstrap_metrics for the given replicate numbers, drawn from rng."""
     rows = []
-    ks = {"log10_rank_top1": 1, "log10_rank_top5": 5, "log10_rank_top10": 10}
     for replicate in replicates:
         counts = np.bincount(rng.integers(n_normal, size=n_normal), minlength=n_normal)
         cumulative = {column: np.concatenate([[0], np.cumsum(counts[order])])
@@ -431,47 +491,12 @@ def _bootstrap_block(rng, replicates, sorted_normals, anomalies, columns, classe
             for repeat, n_sub, cc, column in columns:
                 if cc != anomaly_class:
                     continue
-                a = np.sort(anomalies[anomaly_class][column][sample])
-                normal_sorted = sorted_normals[column][0]
-                row = {"replicate": replicate, "repeat": repeat, "n_subsamples": n_sub, "anomaly_class": anomaly_class,
-                       "n_normal": n_normal, "n_anomalies": n}
-                for metric, k in ks.items():
-                    if k > n:
-                        row[metric] = np.nan
-                        continue
-                    value = a[k - 1]
-                    left = np.searchsorted(normal_sorted, value, side="left")
-                    below = cumulative[column][left]
-                    if ties == "half":
-                        right = np.searchsorted(normal_sorted, value, side="right")
-                        below = below + 0.5 * (cumulative[column][right] - below)
-                    row[metric] = np.log10(below + k)
-                row.update(_bootstrap_recalls(a, normal_sorted, cumulative[column], n_normal, ties))
-                rows.append(row)
+                ranks = anomaly_ranks(sorted_normals[column][0], anomalies[anomaly_class][column][sample], ties,
+                                      cumulative[column])
+                rows.append({"replicate": replicate, "repeat": repeat, "n_subsamples": n_sub,
+                             "anomaly_class": anomaly_class, "n_normal": n_normal, "n_anomalies": n,
+                             **rank_metrics(ranks, n_normal)})
     return rows
-
-
-def _bootstrap_recalls(anomalies_sorted, normal_sorted, cumulative, n_normal, ties):
-    """Recalls at each normal budget and top-k shares of one bootstrap replicate (see rank_metrics).
-
-    cumulative[i] is the number of resampled normals among the i lowest-scoring ones. The
-    number of resampled normals ranked above an anomaly grows with its score, so only the
-    anomalies up to the largest budget's (or k's) normal need to be counted.
-    """
-    ks = np.array([normal_budget(f, n_normal) for f in NORMAL_FRACTIONS])
-    j = np.searchsorted(cumulative, max(ks.max(), *TOP_K), side="left")  # cumulative[j] >= that
-    a = anomalies_sorted
-    if 1 <= j <= len(normal_sorted):
-        a = a[: np.searchsorted(a, normal_sorted[j - 1], side="right")]
-    left = np.searchsorted(normal_sorted, a, side="left")
-    above = cumulative[left].astype(float)
-    if ties == "half":
-        above += 0.5 * (cumulative[np.searchsorted(normal_sorted, a, side="right")] - cumulative[left])
-    n_caught = np.searchsorted(above, ks, side="left")  # above is sorted: those with above < k
-    n = len(anomalies_sorted)
-    ranks = above + np.arange(1, len(a) + 1)
-    return {**{recall_metric(f): float(c) / n for f, c in zip(NORMAL_FRACTIONS, n_caught)},
-            **{top_metric(k): float(np.sum(ranks <= k)) / k for k in TOP_K}}
 
 
 def run_bootstrap(output_dir, n_boot=1000, random_seed=0, overwrite=False, n_jobs=-1):
@@ -491,7 +516,7 @@ def run_bootstrap(output_dir, n_boot=1000, random_seed=0, overwrite=False, n_job
         logger.info(f"{scores_path.parent.name}: {n_boot} bootstrap replicates")
         frame = bootstrap_metrics(scores, n_boot=n_boot, random_seed=seed, ties=settings.get("ties", "none"),
                                   n_jobs=n_jobs)
-        _write_parquet(path, frame, {**settings, "n_boot": n_boot, "bootstrap_random_seed": random_seed})
+        write_parquet(path, frame, {**settings, "n_boot": n_boot, "bootstrap_random_seed": random_seed})
     return paths
 
 
@@ -501,8 +526,3 @@ def read_bootstrap(output_dir):
     if not paths:
         return None
     return pd.concat((pd.read_parquet(path).assign(opsim=path.parent.name) for path in paths), ignore_index=True)
-
-
-def read_settings(path):
-    """The settings stored in a result file's metadata."""
-    return json.loads(pq.read_schema(path).metadata[SETTINGS_KEY])

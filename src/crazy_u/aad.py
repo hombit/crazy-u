@@ -31,10 +31,10 @@ experiments/*.npz, each experiment as soon as it finishes, so that a stopped run
 
 import copy
 import logging
-import pickle
 import time
 import zlib
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -43,14 +43,16 @@ import pandas as pd
 from crazy_u.detect import (
     SCORE_ID_COLUMNS,
     TOP_K,
-    _fill_nan,
-    _write_parquet,
     anomaly_classes,
+    atomic_path,
     detection_features,
+    fill_nan,
     list_opsims,
     load_opsim_features,
+    load_or_train,
     nan_fill_values,
     top_metric,
+    write_parquet,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,7 +83,7 @@ def train_aad_forest(x_normal, fill, *, n_trees, n_subsamples, prior_influence, 
 
     forest = AADForest(n_trees=n_trees, n_subsamples=n_subsamples, prior_influence=ConstantPrior(prior_influence),
                        map_value=reciprocal_map, random_seed=random_seed, n_jobs=1)
-    forest.fit(_fill_nan(x_normal, fill))
+    forest.fit(fill_nan(x_normal, fill))
     return {"forest": forest, "features": detection_features(), "fill": fill, "n_trees": n_trees,
             "n_subsamples": n_subsamples, "prior_influence": prior_influence, "random_seed": random_seed}
 
@@ -155,9 +157,9 @@ def _experiment(model, normal_leaves, x_normal, anomaly_leaves, x_anomaly, known
     found = is_anomaly[queried]
     found_no_feedback = is_anomaly[np.argsort(initial, kind="stable")[: max(TOP_K)]]
     found_examples = is_anomaly[np.argsort(with_examples, kind="stable")[: max(TOP_K)]]
-    tmp = path.with_name(f".{path.stem}.tmp.npz")
-    np.savez(tmp, queried=queried, found=found, found_no_feedback=found_no_feedback, found_examples=found_examples)
-    tmp.rename(path)
+    with atomic_path(path) as tmp:
+        np.savez(tmp, queried=queried, found=found, found_no_feedback=found_no_feedback,
+                 found_examples=found_examples)
     logger.info(f"{label}: done, anomalies in the first 100 / 1000: active {found[:100].sum()} / "
                 f"{found[:1000].sum()}, examples only {found_examples[:100].sum()} / {found_examples[:1000].sum()}, "
                 f"forest only {found_no_feedback[:100].sum()} / {found_no_feedback[:1000].sum()}")
@@ -205,11 +207,12 @@ def run_aad(features_dir, output_dir, opsims=None, *, contamination=CONTAMINATIO
         normal_index = np.flatnonzero(~frame["is_uv_anomaly"].to_numpy())
         x = frame[detection_features()].to_numpy(dtype=np.float32)
         fill = nan_fill_values(x[normal_index])
-        x = _fill_nan(x, fill)
+        x = fill_nan(x, fill)
         forests = [
             _load_or_train_aad(path.parent / "forests" / f"repeat{repeat}.pkl", x[normal_index], fill,
                                n_trees=n_trees, n_subsamples=n_subsamples, prior_influence=prior_influence,
-                               random_seed=int(np.random.SeedSequence([random_seed, repeat]).generate_state(1)[0]))
+                               random_seed=int(np.random.SeedSequence([random_seed, repeat]).generate_state(1)[0]),
+                               overwrite=overwrite)
             for repeat in range(n_repeats)
         ]
         experiments = _draw_experiments(
@@ -219,8 +222,8 @@ def run_aad(features_dir, output_dir, opsims=None, *, contamination=CONTAMINATIO
                          overwrite=overwrite)
         rows, queries = _collect_results(frame, normal_index, experiments)
         metadata = {**settings, "opsim": opsim, "seeds": sorted(frame["seed"].unique().tolist())}
-        _write_parquet(path.with_name("queries.parquet"), queries, metadata)
-        _write_parquet(path, pd.DataFrame(rows), metadata)
+        write_parquet(path.with_name("queries.parquet"), queries, metadata)
+        write_parquet(path, pd.DataFrame(rows), metadata)
     return paths
 
 
@@ -292,14 +295,7 @@ def _collect_results(frame, normal_index, experiments):
     return rows, pd.concat(queries, ignore_index=True)
 
 
-def _load_or_train_aad(path, x_normal, fill, **kwargs):
-    if path.exists():
-        with open(path, "rb") as f:
-            return pickle.load(f)
-    model = train_aad_forest(x_normal, fill, **kwargs)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    with open(tmp, "wb") as f:
-        pickle.dump(model, f, protocol=pickle.HIGHEST_PROTOCOL)
-    tmp.rename(path)
-    return model
+def _load_or_train_aad(path, x_normal, fill, overwrite=False, **settings):
+    """The AADForest pickled at path, or a new one trained on x_normal (see detect.load_or_train)."""
+    return load_or_train(path, partial(train_aad_forest, x_normal, fill, **settings),
+                         {**settings, "features": detection_features(), "fill": fill}, overwrite=overwrite)

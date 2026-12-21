@@ -215,14 +215,16 @@ def _with_igm(model):
     return model
 
 
-def _redback(survey, source, rate_class, priors_name, label, *, t0_before=0.0, node_label="source"):
-    """A redback model with placeholder priors, rate-class redshifts and IGM absorption."""
+def _redback(survey, *, source, rate_class, label, priors=None, t0_before=0.0, node_label="source"):
+    """A redback model (source) with the PRIORS entry priors (default: source), redshifts of
+    rate_class, t0 from t0_before days before the survey, and IGM absorption. label prefixes
+    the position node's label."""
     from lightcurvelynx.models.redback_models import RedbackWrapperModel
 
     from crazy_u.rates import redshift_sampler
 
     radec = _radec(survey, f"{label}_radec")
-    parameters = {**_priors(priors_name), "redshift": redshift_sampler(rate_class)}
+    parameters = {**_priors(priors or source), "redshift": redshift_sampler(rate_class)}
     model = RedbackWrapperModel(
         source,
         parameters=parameters,
@@ -253,6 +255,7 @@ def constant(survey):
 # SNe Ia
 # --------------------------------------------------------------------------------------
 def _salt3(survey):
+    from astropy.cosmology import Planck18
     from lightcurvelynx.astro_utils.snia_utils import DistModFromRedshift, X0FromDistMod
     from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
     from lightcurvelynx.models.sncosmo_models import SncosmoWrapperModel
@@ -265,7 +268,7 @@ def _salt3(survey):
     x1 = NumpyRandomFunc("normal", loc=0.0, scale=1.0)
     c = NumpyRandomFunc("normal", loc=0.0, scale=0.1)
     x0 = X0FromDistMod(
-        distmod=DistModFromRedshift(redshift, H0=67.66, Omega_m=0.30966),  # Planck18, as elsewhere
+        distmod=DistModFromRedshift(redshift, H0=Planck18.H0.value, Omega_m=Planck18.Om0),
         x1=x1,
         c=c,
         alpha=0.14,
@@ -313,7 +316,7 @@ def sn_ia_salt3_early_uv(survey, *, uv_delta_mag=-2.0, uv_phase_start=-18.0, uv_
 @register_model("sn_ia_arnett", rate_class="sn_ia", obs_time_window_offset=(1e-3, 200.0))
 def sn_ia_arnett(survey):
     """SN Ia, Arnett model with redback's cutoff blackbody (redback type_1a)."""
-    return _redback(survey, "type_1a", "sn_ia", "type_1a", "arnett", t0_before=30.0)
+    return _redback(survey, source="type_1a", rate_class="sn_ia", label="arnett", t0_before=30.0)
 
 
 # --------------------------------------------------------------------------------------
@@ -364,19 +367,18 @@ def sn_ii(survey):
 @register_model("sn_ii_shock_cooling", rate_class="sn_ii", twin_of="sn_ii", obs_time_window_offset=(1e-3, 250.0))
 def sn_ii_shock_cooling(survey):
     """* SN II with RSG shock cooling (redback Sapir & Waxman + Arnett)."""
-    return _redback(
-        survey, "shockcooling_sapirwaxman_and_arnett", "sn_ii", "shockcooling_sapirwaxman_and_arnett",
-        "shock_cooling", t0_before=30.0,
-    )
+    return _redback(survey, source="shockcooling_sapirwaxman_and_arnett", rate_class="sn_ii", label="shock_cooling",
+                    t0_before=30.0)
 
 
 @register_model("unnova", rate_class="unnova", twin_of="sn_ii", obs_time_window_offset=(1e-3, 400.0))
-def unnova(survey):
+def unnova(survey, *, uv_delta_mag=1.0, uv_phase_start=10.0, uv_phase_end=365.0):
     """* Failed SN: weak breakout (Piro 2013 scale), -1u at rest 10-365 d."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
-    model = _redback(survey, "shock_cooling", "unnova", "unnova_shock_cooling", "unnova", t0_before=30.0)
-    return add_rest_uv_mag_effect(model, 1.0, uv_phase_start=10.0, uv_phase_end=365.0)
+    model = _redback(survey, source="shock_cooling", rate_class="unnova", priors="unnova_shock_cooling",
+                     label="unnova", t0_before=30.0)
+    return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end)
 
 
 # --------------------------------------------------------------------------------------
@@ -447,13 +449,21 @@ def ldwarf_flare(survey):
 # --------------------------------------------------------------------------------------
 # TDEs
 # --------------------------------------------------------------------------------------
-@register_model("tde", rate_class="tde", obs_time_window_offset=(1e-3, 400.0))
+_TDE_WINDOW = (1e-3, 400.0)  # observer-frame days after t0 (disruption); redback is undefined before t0
+
+
+def _tde(survey, label):
+    """redback tde_analytical: the TDE and its twin share it."""
+    return _redback(survey, source="tde_analytical", rate_class="tde", label=label, t0_before=60.0)
+
+
+@register_model("tde", rate_class="tde", obs_time_window_offset=_TDE_WINDOW)
 def tde(survey):
     """TDE, redback tde_analytical."""
-    return _redback(survey, "tde_analytical", "tde", "tde_analytical", "tde", t0_before=60.0)
+    return _tde(survey, "tde")
 
 
-@register_model("tde_uv", rate_class="tde", twin_of="tde", obs_time_window_offset=(1e-3, 400.0))
+@register_model("tde_uv", rate_class="tde", twin_of="tde", obs_time_window_offset=_TDE_WINDOW)
 def tde_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=0.0, uv_phase_end=220.0, observed_window="u"):
     """* TDE +1u over the whole flare (rest 0-220 d from disruption, ~ -20 to +200 d from peak).
 
@@ -461,7 +471,7 @@ def tde_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=0.0, uv_phase_end=220.0,
     fixed rest-frame cutoff (the Balmer limit) it would fall mostly in g at these redshifts."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
-    model = _redback(survey, "tde_analytical", "tde", "tde_analytical", "tde_uv", t0_before=60.0)
+    model = _tde(survey, "tde_uv")
     return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end,
                                   observed_window=_window(observed_window))
 
@@ -540,17 +550,25 @@ def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 
 # --------------------------------------------------------------------------------------
 # SLSNe: an ordinary class with a UV twin
 # --------------------------------------------------------------------------------------
-@register_model("slsn", rate_class="slsn", obs_time_window_offset=(1e-3, 1000.0))
+_SLSN_WINDOW = (1e-3, 1000.0)  # observer-frame days after t0 (explosion)
+
+
+def _slsn(survey, label):
+    """redback slsn: the SLSN and its twin share it."""
+    return _redback(survey, source="slsn", rate_class="slsn", label=label, t0_before=100.0)
+
+
+@register_model("slsn", rate_class="slsn", obs_time_window_offset=_SLSN_WINDOW)
 def slsn(survey):
     """SLSN, redback magnetar model with cutoff blackbody; rest cutoff 2000-4000 A."""
-    return _redback(survey, "slsn", "slsn", "slsn", "slsn", t0_before=100.0)
+    return _slsn(survey, "slsn")
 
 
-@register_model("slsn_uv", rate_class="slsn", twin_of="slsn", obs_time_window_offset=(1e-3, 1000.0))
+@register_model("slsn_uv", rate_class="slsn", twin_of="slsn", obs_time_window_offset=_SLSN_WINDOW)
 def slsn_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=-np.inf, uv_phase_end=np.inf, observed_window="u"):
     """* SLSN with a UV excess in the rest-frame wavelengths observed in u (U_ONLY_WINDOW_AA)."""
     from crazy_u.effects import add_rest_uv_mag_effect
 
-    model = _redback(survey, "slsn", "slsn", "slsn", "slsn", t0_before=100.0)
+    model = _slsn(survey, "slsn")  # the parent's node labels (as before the twin existed)
     return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end,
                                   observed_window=_window(observed_window))

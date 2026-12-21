@@ -117,19 +117,25 @@ def test_paired_twins(opsim_dir, tmp_path):
                    pair_twins=True)
 
 
-def test_simulation_regression(opsim_dir, tmp_path):
-    """Pinned values of a small SALT3 run and its paired twin: any change to what the simulation
-    produces for a given seed fails here. Change the numbers only for an intended model change."""
-    tasks = make_tasks({"sn_ia_salt3": 5, "sn_ia_salt3_early_uv": 5}, ["fake_a"], opsim_dir=opsim_dir,
+@pytest.mark.parametrize("parent,twin,expected", [
+    ("sn_ia_salt3", "sn_ia_salt3_early_uv", {  # sncosmo
+        "sn_ia_salt3": (0.16547378088973874, 89.84291189879367, 32325.107914307624),
+        "sn_ia_salt3_early_uv": (0.16547378088973874, 225.2323982087882, 32325.107914307624),
+    }),
+    ("tde", "tde_uv", {  # redback
+        "tde": (0.3731163306699581, -277.46959911281493, 1451.4121273199985),
+        "tde_uv": (0.3731163306699581, -40.420543293439785, 3354.5415415919915),
+    }),
+])
+def test_simulation_regression(opsim_dir, tmp_path, parent, twin, expected):
+    """Pinned values of a small run and its paired twin: any change to what the simulation
+    produces for a given seed fails here. Change the numbers only for an intended model change.
+    expected: model -> (redshift, first noisy flux, peak noiseless flux) of the first object."""
+    tasks = make_tasks({parent: 5, twin: 5}, ["fake_a"], opsim_dir=opsim_dir,
                        output_dir=tmp_path, chunk_size=5, base_seed=20261217, pair_twins=True)
     done, failed = run_tasks(tasks, backend="sequential")
     assert not failed, failed[0][1]
     first = {path.parent.name: pd.read_parquet(path).iloc[0] for _, path in done}
-    # model: (redshift, first noisy flux, peak noiseless flux) of the first object
-    expected = {
-        "sn_ia_salt3": (0.16547378088973874, 89.84291189879367, 32325.107914307624),
-        "sn_ia_salt3_early_uv": (0.16547378088973874, 225.2323982087882, 32325.107914307624),
-    }
     for model, (z, flux, peak) in expected.items():
         row = first[model]
         lc = row["lightcurve"]

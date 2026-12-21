@@ -10,7 +10,6 @@ from crazy_u.detect import (
     rank_metrics,
     read_settings,
     run_isolation_forest,
-    tied_anomaly_ranks,
 )
 from crazy_u.features import feature_names
 
@@ -68,10 +67,10 @@ def test_isolation_forest_trained_on_normals(tmp_path):
 
 
 def test_classifier_and_ties(tmp_path):
-    from crazy_u.detect import run_classifier, tied_anomaly_ranks
+    from crazy_u.detect import run_classifier
 
     # Ties with normals count half: an anomaly tied with two normals is ranked 2 (1 + 2/2).
-    assert list(tied_anomaly_ranks(np.array([0.0, 0.0, 1.0]), np.array([0.0]))) == [2.0]
+    assert list(anomaly_ranks(np.array([0.0, 0.0, 1.0]), np.array([0.0]), ties="half")) == [2.0]
 
     rng = np.random.default_rng(1)
     frame = pd.concat([
@@ -150,12 +149,12 @@ def test_slsn_is_ordinary():
 
 
 def test_recall_at_normal_budgets():
-    from crazy_u.detect import NORMAL_FRACTIONS, _bootstrap_recalls, normal_budget, recall_metric
+    from crazy_u.detect import NORMAL_FRACTIONS, normal_budget, recall_metric
 
     rng = np.random.default_rng(1)
     normals = np.sort(rng.normal(size=20_000))
     anomalies = rng.normal(-2.5, 1.0, size=3_000)  # lower score = more anomalous
-    ranks = tied_anomaly_ranks(normals, anomalies)
+    ranks = anomaly_ranks(normals, anomalies, ties="half")
     metrics = rank_metrics(ranks, len(normals))
     a = np.sort(anomalies)
     for f in NORMAL_FRACTIONS:
@@ -163,27 +162,22 @@ def test_recall_at_normal_budgets():
         expected = np.mean(a < normals[k - 1])  # continuous scores: no ties
         assert metrics[recall_metric(f)] == pytest.approx(expected, abs=1 / len(a))
     assert np.isfinite(metrics["log10_rank_top10"])
-    # The bootstrap's counting, with every normal counted once, gives the same recalls.
-    cumulative = np.arange(len(normals) + 1)
-    boot = _bootstrap_recalls(a, normals, cumulative, len(normals), "half")
-    for f in NORMAL_FRACTIONS:
-        assert boot[recall_metric(f)] == pytest.approx(metrics[recall_metric(f)], abs=1e-12)
+    # The bootstrap's weighted ranks, with every normal counted once, are the plain ranks.
+    weighted = anomaly_ranks(normals, anomalies, ties="half", cumulative=np.arange(len(normals) + 1))
+    np.testing.assert_array_equal(weighted, ranks)
 
 
 def test_anomaly_share_at_top_k():
-    from crazy_u.detect import TOP_K, _bootstrap_recalls, top_metric
+    from crazy_u.detect import TOP_K, top_metric
 
     rng = np.random.default_rng(2)
     normals = np.sort(rng.normal(size=20_000))
     anomalies = rng.normal(-2.0, 1.0, size=3_000)  # lower score = more anomalous
-    metrics = rank_metrics(tied_anomaly_ranks(normals, anomalies), len(normals))
+    metrics = rank_metrics(anomaly_ranks(normals, anomalies, ties="half"), len(normals))
     everything = np.sort(np.concatenate([normals, anomalies]))
     for k in TOP_K:
         expected = np.mean(np.isin(everything[:k], anomalies))
         assert metrics[top_metric(k)] == pytest.approx(expected, abs=1e-12)
-    boot = _bootstrap_recalls(np.sort(anomalies), normals, np.arange(len(normals) + 1), len(normals), "half")
-    for k in TOP_K:
-        assert boot[top_metric(k)] == pytest.approx(metrics[top_metric(k)], abs=1e-12)
 
 
 def test_paper_figure(tmp_path):
