@@ -84,6 +84,23 @@ def prefetch(names, opsim_dir, force=False):
     return paths
 
 
+class SingleThreadUncleVal(UncleValCorrectedNoiseModel):
+    """UncleValCorrectedNoiseModel whose onnxruntime session runs on one thread.
+
+    By default onnxruntime starts a thread per core of the machine in every process: with
+    one process per core (loky, Slurm nodes) that oversubscribes the node many times over.
+    """
+
+    @property
+    def session(self):
+        if self._session is None:
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 1
+            options.inter_op_num_threads = 1
+            self._session = ort.InferenceSession(str(self.model_path), sess_options=options, providers=self.providers)
+        return self._session
+
+
 NOISE_MODELS = ("poisson", "uncleval")
 
 
@@ -94,31 +111,8 @@ def noise_model(name):
     if name == "poisson":
         return PoissonFluxNoiseModel()
     if name == "uncleval":
-        return _single_thread_uncleval()(PoissonFluxNoiseModel())
+        return SingleThreadUncleVal(PoissonFluxNoiseModel())
     raise ValueError(f"unknown noise model {name!r}, known: {NOISE_MODELS}")
-
-
-@lru_cache(maxsize=1)
-def _single_thread_uncleval():
-    """UncleValCorrectedNoiseModel whose onnxruntime session runs on one thread.
-
-    By default onnxruntime starts a thread per core of the machine in every process: with
-    one process per core (loky, Slurm nodes) that oversubscribes the node many times over.
-    """
-
-    class SingleThreadUncleVal(UncleValCorrectedNoiseModel):
-        @property
-        def session(self):
-            if self._session is None:
-                options = ort.SessionOptions()
-                options.intra_op_num_threads = 1
-                options.inter_op_num_threads = 1
-                self._session = ort.InferenceSession(
-                    str(self.model_path), sess_options=options, providers=self.providers
-                )
-            return self._session
-
-    return SingleThreadUncleVal
 
 
 @lru_cache(maxsize=1)
