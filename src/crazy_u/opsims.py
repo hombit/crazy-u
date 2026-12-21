@@ -5,9 +5,15 @@ with network access, writing into a directory shared by all workers, so that wor
 race to download the same ~0.7 GB file.
 """
 
-import subprocess
 from functools import lru_cache
 from pathlib import Path
+
+import onnxruntime as ort
+import pooch
+from lightcurvelynx.noise_models.base_noise_models import PoissonFluxNoiseModel
+from lightcurvelynx.noise_models.uncle_val_noise_model import UncleValCorrectedNoiseModel
+from lightcurvelynx.obstable.opsim import OpSim
+from lightcurvelynx.survey_info import SurveyInfo
 
 _S3DF = "https://s3df.slac.stanford.edu/data/rubin/sim-data/sims_featureScheduler_runs5.3"
 
@@ -19,13 +25,29 @@ OPSIM_URLS = {
     "double_stripes_timing_bands_v5.3.7_10yrs": f"{_S3DF}/maf_2y/double_stripes_timing_bands_v5.3.7_10yrs.db",
 }
 
+# SHA-256 of the files the paper's run used.
+OPSIM_SHA256 = {
+    "baseline_v5.3.7_10yrs": "eab6b75dc1744f5788e67c279d434662d8fa77cdc0a2f183ce179e7bd9f5b3f8",
+    "delay_roll_v5.3.7_10yrs": "7c555ec0aa36ae46c386131bff9fda41aaeb36a17fe39992a5331b183bce0f2b",
+    "three_stripes_kr_v5.3.7_10yrs": "081f63d514584034e21e43d0e72ca7ae32676c6ecc2b35ef6e05df813a3e3c97",
+    "double_stripes_timing_bands_v5.3.7_10yrs": "76131acd29f56b735ae8f1a03550702730dd334ff40fa6671678a73b90345bb9",
+}
+
 DEFAULT_OPSIMS = tuple(OPSIM_URLS)
 
 # Only the OpSim columns LightCurveLynx needs (pointing, time, band and noise inputs): the full
 # table has ~50 columns, including strings, and is several times larger in memory.
 OPSIM_COLUMNS = (
-    "observationStartMJD", "fieldRA", "fieldDec", "band", "rotSkyPos",
-    "visitExposureTime", "numExposures", "airmass", "seeingFwhmEff", "skyBrightness",
+    "observationStartMJD",
+    "fieldRA",
+    "fieldDec",
+    "band",
+    "rotSkyPos",
+    "visitExposureTime",
+    "numExposures",
+    "airmass",
+    "seeingFwhmEff",
+    "skyBrightness",
     "fiveSigmaDepth",
 )
 
@@ -43,28 +65,21 @@ def opsim_path(name, opsim_dir):
 
 
 def prefetch(names, opsim_dir, force=False):
-    """Download the OpSim databases that are not yet in opsim_dir; return their paths.
-
-    Uses the system curl, so the system trust store and proxy settings apply. Interrupted
-    downloads resume from the .part file. Any network or TLS failure is raised as is.
-    """
-    opsim_dir = Path(opsim_dir)
-    opsim_dir.mkdir(parents=True, exist_ok=True)
+    """Download the OpSim databases missing from opsim_dir, checked against OPSIM_SHA256; return
+    their paths. A file already there is checked too, and downloaded again if it does not match."""
     paths = []
     for name in names:
         path = opsim_path(name, opsim_dir)
-        if path.exists() and not force:
-            print(f"{path}: already present")
-        else:
-            part = path.with_name(path.name + ".part")
+        if name in OPSIM_URLS:
             if force:
-                part.unlink(missing_ok=True)
-            print(f"{path}: downloading {OPSIM_URLS[name]}")
-            cmd = ["curl", "--fail", "--location", "--retry", "3", "--continue-at", "-",
-                   "--output", str(part), OPSIM_URLS[name]]
-            if subprocess.run(cmd, check=False).returncode != 0:
-                raise RuntimeError(f"curl failed for {OPSIM_URLS[name]}; partial file kept at {part}")
-            part.rename(path)
+                path.unlink(missing_ok=True)
+            pooch.retrieve(
+                OPSIM_URLS[name],
+                known_hash=f"sha256:{OPSIM_SHA256[name]}",
+                fname=path.name,
+                path=path.parent,
+                progressbar=True,
+            )
         paths.append(path)
     return paths
 
@@ -76,8 +91,6 @@ def noise_model(name):
     """A LightCurveLynx flux noise model: "poisson" (from the OpSim sky, seeing and exposure) or
     "uncleval" (the Poisson errors corrected with the uncle-val model trained on Rubin DP2 forced
     photometry; LightCurveLynx downloads it once)."""
-    from lightcurvelynx.noise_models.base_noise_models import PoissonFluxNoiseModel
-
     if name == "poisson":
         return PoissonFluxNoiseModel()
     if name == "uncleval":
@@ -92,8 +105,6 @@ def _single_thread_uncleval():
     By default onnxruntime starts a thread per core of the machine in every process: with
     one process per core (loky, Slurm nodes) that oversubscribes the node many times over.
     """
-    import onnxruntime as ort
-    from lightcurvelynx.noise_models.uncle_val_noise_model import UncleValCorrectedNoiseModel
 
     class SingleThreadUncleVal(UncleValCorrectedNoiseModel):
         @property
@@ -102,8 +113,9 @@ def _single_thread_uncleval():
                 options = ort.SessionOptions()
                 options.intra_op_num_threads = 1
                 options.inter_op_num_threads = 1
-                self._session = ort.InferenceSession(str(self.model_path), sess_options=options,
-                                                     providers=self.providers)
+                self._session = ort.InferenceSession(
+                    str(self.model_path), sess_options=options, providers=self.providers
+                )
             return self._session
 
     return SingleThreadUncleVal
@@ -117,9 +129,6 @@ def load_survey(name, opsim_dir, noise="poisson"):
     Only one is kept to bound worker memory; tasks are ordered OpSim-major so consecutive
     tasks on a worker mostly reuse it.
     """
-    from lightcurvelynx.obstable.opsim import OpSim
-    from lightcurvelynx.survey_info import SurveyInfo
-
     path = opsim_path(name, opsim_dir)
     if not path.exists():
         raise FileNotFoundError(f"{path} not found, run `crazy-u-sim prefetch` first")

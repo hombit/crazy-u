@@ -22,11 +22,14 @@ dependencies = [
     "lightgbm>=4.7.0",
     "onnxruntime>=1.32.0",
     "eztaox>=0.2.0",
+    "pooch",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "pre-commit",
     "pytest",
+    "ruff==0.17.8",
 ]
 
 [project.scripts]

@@ -107,7 +107,12 @@ class RestUVMagEffect(EffectModel):
 
 
 def add_rest_uv_mag_effect(
-    model, uv_delta_mag, *, uv_phase_start=-np.inf, uv_phase_end=np.inf, cutoff=BALMER_LIMIT_AA,
+    model,
+    uv_delta_mag,
+    *,
+    uv_phase_start=-np.inf,
+    uv_phase_end=np.inf,
+    cutoff=BALMER_LIMIT_AA,
     observed_window=None,
 ):
     """Add a RestUVMagEffect to the model, choosing the input frame from the model."""
@@ -171,8 +176,15 @@ class ObsBandStepEffect(EffectModel):
     """
 
     def __init__(
-        self, step_delta_mag, step_start, step_duration, *, band="u",
-        band_min_wave=3200.0, band_max_wave=4000.0, **kwargs,
+        self,
+        step_delta_mag,
+        step_start,
+        step_duration,
+        *,
+        band="u",
+        band_min_wave=3200.0,
+        band_max_wave=4000.0,
+        **kwargs,
     ):
         super().__init__(rest_frame=False, **kwargs)
         self.add_effect_parameter("step_delta_mag", step_delta_mag)
@@ -194,7 +206,9 @@ class ObsBandStepEffect(EffectModel):
         factor = np.where(active[:, None] & in_band[None, :], 10.0 ** (-0.4 * step_delta_mag), 1.0)
         return flux_density * factor
 
-    def apply_bandflux(self, bandfluxes, *, times=None, filters=None, step_delta_mag, step_start, step_duration, **kwargs):
+    def apply_bandflux(
+        self, bandfluxes, *, times=None, filters=None, step_delta_mag, step_start, step_duration, **kwargs
+    ):
         active = self._active(times, step_start, step_duration)
         if filters is not None:
             active = active & (np.asarray(filters) == self.band)

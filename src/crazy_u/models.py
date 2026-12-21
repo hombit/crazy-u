@@ -20,10 +20,31 @@ the samples are built to compare cadences, not to predict counts.
 Sign convention: "+X u" (X mag brighter in the UV) is uv_delta_mag = -X.
 """
 
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
+import sncosmo
+from astropy import units as u
+from astropy.cosmology import Planck18
+from lightcurvelynx.astro_utils.snia_utils import DistModFromRedshift, X0FromDistMod
+from lightcurvelynx.base_models import FunctionNode
+from lightcurvelynx.math_nodes.basic_math_node import BasicMathNode
+from lightcurvelynx.math_nodes.given_sampler import TableSampler
+from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
+from lightcurvelynx.math_nodes.ra_dec_sampler import ObsTableUniformRADECSampler
+from lightcurvelynx.models.basic_models import ConstantSEDModel
+from lightcurvelynx.models.mdwarf_flare_model import MDwarfFlareModel, MDwarfSamplerKowalski2013
+from lightcurvelynx.models.multi_object_model import RandomMultiObjectModel
+from lightcurvelynx.models.redback_models import RedbackWrapperModel
+from lightcurvelynx.models.sncosmo_models import SncosmoWrapperModel
+from lightcurvelynx.utils.extrapolate import LinearDecay
+
+from crazy_u.agn import BANDS, fetch_template, population_table
+from crazy_u.effects import U_ONLY_WINDOW_AA, MadauIGMEffect, ObsBandStepEffect, add_rest_uv_mag_effect
+from crazy_u.lfbot import FixedLFBOTModel
+from crazy_u.rates import redshift_sampler
 
 
 @dataclass(frozen=True)
@@ -62,15 +83,12 @@ def register_model(name, *, rate_class=None, twin_of=None, is_uv_anomaly=None, *
 
 
 def prefetch_model_data():
-    """Download the sncosmo model data the models use, once, before workers start.
-
-    sncosmo fetches sources into its cache on first use; many workers doing so at once race.
-    """
-    import sncosmo
-
+    """Download the model data the models use, once, before workers start: on first use, many
+    workers would download the same files at once."""
     for source in ("salt3", *SN_II_TEMPLATES):
         sncosmo.get_source(source)
         print(f"sncosmo {source}: cached")
+    print(f"AGN template: {fetch_template()}")
 
 
 def get_model(name):
@@ -163,8 +181,6 @@ SN_II_TEMPLATES = ("v19-2016bkv", "v19-2013fs", "v19-2004et", "v19-2009ib")
 # Helpers
 # --------------------------------------------------------------------------------------
 def _prior(value):
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-
     if isinstance(value, tuple):
         dist, kwargs = value
         return NumpyRandomFunc(dist, **kwargs)
@@ -174,8 +190,6 @@ def _prior(value):
 def _priors(name):
     params = {key: _prior(value) for key, value in PRIORS[name].items()}
     if "log10_l_turn" in params:
-        from lightcurvelynx.math_nodes.basic_math_node import BasicMathNode
-
         params["l0"] = BasicMathNode(
             "10.0 ** logl * (tturn * 86400.0) ** (5.0 / 3.0)",
             logl=params.pop("log10_l_turn"),
@@ -187,23 +201,17 @@ def _priors(name):
 
 def _t0_sampler(survey, before=0.0):
     """t0 (MJD) uniform from `before` days before the first visit to the last visit."""
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-
     times = np.asarray(survey.obstable["time"])
     return NumpyRandomFunc("uniform", low=times.min() - before, high=times.max())
 
 
 def _radec(survey, label):
-    from lightcurvelynx.math_nodes.ra_dec_sampler import ObsTableUniformRADECSampler
-
     return ObsTableUniformRADECSampler(survey.obstable, node_label=label)
 
 
 def _window(observed_window):
     """An observer-frame wavelength window: "u" for U_ONLY_WINDOW_AA, a (lo, hi) pair, or None."""
     if isinstance(observed_window, str):
-        from crazy_u.effects import U_ONLY_WINDOW_AA
-
         if observed_window != "u":
             raise ValueError(f"unknown observed window {observed_window!r}, only 'u' is defined")
         return U_ONLY_WINDOW_AA
@@ -211,8 +219,6 @@ def _window(observed_window):
 
 
 def _with_igm(model):
-    from crazy_u.effects import MadauIGMEffect
-
     model.add_effect(MadauIGMEffect())
     return model
 
@@ -221,9 +227,6 @@ def _redback(survey, *, source, rate_class, label, priors=None, t0_before=0.0, n
     """A redback model (source) with the PRIORS entry priors (default: source), redshifts of
     rate_class, t0 from t0_before days before the survey, and IGM absorption. label prefixes
     the position node's label."""
-    from lightcurvelynx.models.redback_models import RedbackWrapperModel
-
-    from crazy_u.rates import redshift_sampler
 
     radec = _radec(survey, f"{label}_radec")
     parameters = {**_priors(priors or source), "redshift": redshift_sampler(rate_class)}
@@ -245,8 +248,6 @@ def _redback(survey, *, source, rate_class, label, priors=None, t0_before=0.0, n
 @register_model("constant", obs_time_window_offset=(-30.0, 30.0))
 def constant(survey):
     """Flat-SED constant source: a smoke test for the pipeline, not science."""
-    from lightcurvelynx.models.basic_models import ConstantSEDModel
-
     radec = _radec(survey, "constant_radec")
     return ConstantSEDModel(
         brightness=1e4, t0=_t0_sampler(survey), ra=radec.ra, dec=radec.dec, redshift=0.0, node_label="source"
@@ -258,13 +259,6 @@ def constant(survey):
 # --------------------------------------------------------------------------------------
 def _salt3(survey):
     """SALT3 SN Ia with Planck18 distances (Tripp relation): the SN Ia and its twin share it."""
-    from astropy.cosmology import Planck18
-    from lightcurvelynx.astro_utils.snia_utils import DistModFromRedshift, X0FromDistMod
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-    from lightcurvelynx.models.sncosmo_models import SncosmoWrapperModel
-    from lightcurvelynx.utils.extrapolate import LinearDecay
-
-    from crazy_u.rates import redshift_sampler
 
     radec = _radec(survey, "salt3_radec")
     redshift = redshift_sampler("sn_ia")
@@ -305,15 +299,17 @@ def sn_ia_salt3(survey):
 
 
 @register_model("sn_ia_salt3_early_uv", rate_class="sn_ia", twin_of="sn_ia_salt3", obs_time_window_offset=_IA_WINDOW)
-def sn_ia_salt3_early_uv(survey, *, uv_delta_mag=-2.0, uv_phase_start=-18.0, uv_phase_end=-15.0,
-                         observed_window="u"):
+def sn_ia_salt3_early_uv(survey, *, uv_delta_mag=-2.0, uv_phase_start=-18.0, uv_phase_end=-15.0, observed_window="u"):
     """SN Ia, SALT3 +2u at rest -18 to -15 d from B max (about the first 3 d after explosion).
 
     The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA)."""
-    from crazy_u.effects import add_rest_uv_mag_effect
-
-    return add_rest_uv_mag_effect(_salt3(survey), uv_delta_mag, uv_phase_start=uv_phase_start,
-                                  uv_phase_end=uv_phase_end, observed_window=_window(observed_window))
+    return add_rest_uv_mag_effect(
+        _salt3(survey),
+        uv_delta_mag,
+        uv_phase_start=uv_phase_start,
+        uv_phase_end=uv_phase_end,
+        observed_window=_window(observed_window),
+    )
 
 
 @register_model("sn_ia_arnett", rate_class="sn_ia", obs_time_window_offset=(1e-3, 200.0))
@@ -327,9 +323,6 @@ def sn_ia_arnett(survey):
 # --------------------------------------------------------------------------------------
 def _sncosmo_template_amplitude(source_name):
     """sncosmo amplitude for a template, given redshift and peak absolute Bessell R (AB) mag."""
-    import sncosmo
-    from astropy.cosmology import Planck18
-
     peak_at_unit_amplitude = sncosmo.get_source(source_name).peakmag("bessellr", "ab")
 
     def amplitude(redshift, abs_mag):
@@ -342,11 +335,6 @@ def _sncosmo_template_amplitude(source_name):
 @register_model("sn_ii", rate_class="sn_ii", obs_time_window_offset=(-30.0, 250.0))
 def sn_ii(survey):
     """SN II, a random V19 (Vincenzi et al. 2019, UV-extended) sncosmo template."""
-    from lightcurvelynx.base_models import FunctionNode
-    from lightcurvelynx.models.multi_object_model import RandomMultiObjectModel
-    from lightcurvelynx.models.sncosmo_models import SncosmoWrapperModel
-
-    from crazy_u.rates import redshift_sampler
 
     radec = _radec(survey, "sn_ii_radec")
     redshift = redshift_sampler("sn_ii")
@@ -358,7 +346,12 @@ def sn_ii(survey):
             _sncosmo_template_amplitude(name), redshift=redshift, abs_mag=abs_mag, node_label=f"amp_{i}"
         )
         template = SncosmoWrapperModel(
-            name, amplitude=amplitude, t0=t0, ra=radec.ra, dec=radec.dec, redshift=redshift,
+            name,
+            amplitude=amplitude,
+            t0=t0,
+            ra=radec.ra,
+            dec=radec.dec,
+            redshift=redshift,
             node_label=f"template_{i}",
         )
         templates.append(_with_igm(template))
@@ -370,17 +363,22 @@ def sn_ii(survey):
 @register_model("sn_ii_shock_cooling", rate_class="sn_ii", twin_of="sn_ii", obs_time_window_offset=(1e-3, 250.0))
 def sn_ii_shock_cooling(survey):
     """SN II with RSG shock cooling (redback Sapir & Waxman + Arnett)."""
-    return _redback(survey, source="shockcooling_sapirwaxman_and_arnett", rate_class="sn_ii", label="shock_cooling",
-                    t0_before=30.0)
+    return _redback(
+        survey, source="shockcooling_sapirwaxman_and_arnett", rate_class="sn_ii", label="shock_cooling", t0_before=30.0
+    )
 
 
 @register_model("unnova", rate_class="unnova", twin_of="sn_ii", obs_time_window_offset=(1e-3, 400.0))
 def unnova(survey, *, uv_delta_mag=1.0, uv_phase_start=10.0, uv_phase_end=365.0):
     """Failed SN: weak breakout (Piro 2013 scale), -1u at rest 10-365 d."""
-    from crazy_u.effects import add_rest_uv_mag_effect
-
-    model = _redback(survey, source="shock_cooling", rate_class="unnova", priors="unnova_shock_cooling",
-                     label="unnova", t0_before=30.0)
+    model = _redback(
+        survey,
+        source="shock_cooling",
+        rate_class="unnova",
+        priors="unnova_shock_cooling",
+        label="unnova",
+        t0_before=30.0,
+    )
     return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end)
 
 
@@ -391,10 +389,6 @@ def unnova(survey, *, uv_delta_mag=1.0, uv_phase_start=10.0, uv_phase_end=365.0)
 @register_model("lfbot", rate_class="lfbot", obs_time_window_offset=(1e-3, 200.0))
 def lfbot(survey):
     """LFBOT, Metzger (2022) WR-BH merger model (crazy_u.lfbot: a faster ODE solve)."""
-    from astropy.cosmology import Planck18
-
-    from crazy_u.lfbot import FixedLFBOTModel
-    from crazy_u.rates import redshift_sampler
 
     radec = _radec(survey, "lfbot_radec")
     model = FixedLFBOTModel(
@@ -414,10 +408,6 @@ def lfbot(survey):
 def _flare(survey, *, temp, radius_rsun, amplitude, distance_pc, label):
     """A stellar flare (MDwarfFlareModel) on a star with uniform temp (K), radius (Rsun) and
     distance (pc), and a lognormal amplitude (median, sigma of ln)."""
-    from astropy import units as u
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-    from lightcurvelynx.models.mdwarf_flare_model import MDwarfFlareModel, MDwarfSamplerKowalski2013
-
     radec = _radec(survey, f"{label}_radec")
     kowalski = MDwarfSamplerKowalski2013(node_label=f"{label}_kowalski2013")
     return MDwarfFlareModel(
@@ -440,15 +430,27 @@ def _flare(survey, *, temp, radius_rsun, amplitude, distance_pc, label):
 @register_model("mdwarf_flare", obs_time_window_offset=(-1.0, 1.0), drop_empty_rows=True)
 def mdwarf_flare(survey):
     """M-dwarf flare with Kowalski et al. (2013) flare temperature and Balmer jump."""
-    return _flare(survey, temp=(2800.0, 3800.0), radius_rsun=(0.1, 0.5), amplitude=(0.3, 1.0),
-                  distance_pc=(10.0, 1000.0), label="mdwarf")
+    return _flare(
+        survey,
+        temp=(2800.0, 3800.0),
+        radius_rsun=(0.1, 0.5),
+        amplitude=(0.3, 1.0),
+        distance_pc=(10.0, 1000.0),
+        label="mdwarf",
+    )
 
 
 @register_model("ldwarf_flare", twin_of="mdwarf_flare", obs_time_window_offset=(-1.0, 1.0), drop_empty_rows=True)
 def ldwarf_flare(survey):
     """L-dwarf flare: cooler, smaller star and a larger amplitude prior."""
-    return _flare(survey, temp=(1800.0, 2400.0), radius_rsun=(0.08, 0.12), amplitude=(3.0, 1.5),
-                  distance_pc=(5.0, 200.0), label="ldwarf")
+    return _flare(
+        survey,
+        temp=(1800.0, 2400.0),
+        radius_rsun=(0.08, 0.12),
+        amplitude=(3.0, 1.5),
+        distance_pc=(5.0, 200.0),
+        label="ldwarf",
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -474,11 +476,14 @@ def tde_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=0.0, uv_phase_end=220.0,
 
     The excess covers the rest-frame wavelengths observed in u only (U_ONLY_WINDOW_AA): with a
     fixed rest-frame cutoff (the Balmer limit) it would fall mostly in g at these redshifts."""
-    from crazy_u.effects import add_rest_uv_mag_effect
-
     model = _tde(survey, "tde_uv")
-    return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end,
-                                  observed_window=_window(observed_window))
+    return add_rest_uv_mag_effect(
+        model,
+        uv_delta_mag,
+        uv_phase_start=uv_phase_start,
+        uv_phase_end=uv_phase_end,
+        observed_window=_window(observed_window),
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -486,7 +491,7 @@ def tde_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=0.0, uv_phase_end=220.0,
 # --------------------------------------------------------------------------------------
 def _amp_scale(params):
     """EzTaoX per-band log amplitudes, all six bands as given (the default prepends a 0)."""
-    import jax.numpy as jnp
+    import jax.numpy as jnp  # JAX loads in the worker, after cli sets single-threaded XLA_FLAGS
 
     return jnp.atleast_1d(params["log_amp_scale"])
 
@@ -494,22 +499,22 @@ def _amp_scale(params):
 def _agn(survey):
     """EzTaoX damped random walk AGN drawn from crazy_u.agn.population_table: the AGN and the
     changing-look AGN share it."""
-    import warnings
-
+    # EzTaoX loads JAX: import it in the worker, after cli sets single-threaded XLA_FLAGS.
     from eztaox.kernels.quasisep import Exp
-    from lightcurvelynx.math_nodes.basic_math_node import BasicMathNode
-    from lightcurvelynx.math_nodes.given_sampler import TableSampler
     from lightcurvelynx.models.eztaox_models import EzTaoXWrapperModel
 
-    from crazy_u.agn import BANDS, population_table
-
     table = population_table()
-    rows = TableSampler(table.drop(columns="weight"), weights=np.array(table["weight"], dtype=float),
-                        node_label="agn_population")  # a copy: TableSampler normalizes it in place
+    rows = TableSampler(
+        table.drop(columns="weight"), weights=np.array(table["weight"], dtype=float), node_label="agn_population"
+    )  # a copy: TableSampler normalizes it in place
     radec = _radec(survey, "agn_radec")
     log_tau = BasicMathNode("log(tau)", tau=rows.tau_obs, backend="numpy", node_label="agn_log_tau")
-    log_sigma = [BasicMathNode("log(sf / sqrt(2.0))", sf=getattr(rows, f"sf_{band}"), backend="numpy",
-                               node_label=f"agn_log_sigma_{band}") for band in BANDS]
+    log_sigma = [
+        BasicMathNode(
+            "log(sf / sqrt(2.0))", sf=getattr(rows, f"sf_{band}"), backend="numpy", node_label=f"agn_log_sigma_{band}"
+        )
+        for band in BANDS
+    ]
     with warnings.catch_warnings():
         # The redshift is kept as a parameter for the outputs; its physics is in the baseline magnitudes.
         warnings.filterwarnings("ignore", message=".*does not support redshift.*")
@@ -539,18 +544,17 @@ def agn(survey):
 def clagn(survey, *, step_delta_mag=-1.0, duration_min=365.25, duration_max=3 * 365.25):
     """Changing-look AGN: the parent AGN with its observed u flux brighter by -step_delta_mag
     for 1-3 yr (observer frame) from a start uniform over the survey; other bands unchanged."""
-    from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
-
-    from crazy_u.effects import ObsBandStepEffect
 
     model = _agn(survey)
     times = np.asarray(survey.obstable["time"])
-    model.add_effect(ObsBandStepEffect(
-        step_delta_mag,
-        NumpyRandomFunc("uniform", low=times.min(), high=times.max()),
-        NumpyRandomFunc("uniform", low=duration_min, high=duration_max),
-        band="u",
-    ))
+    model.add_effect(
+        ObsBandStepEffect(
+            step_delta_mag,
+            NumpyRandomFunc("uniform", low=times.min(), high=times.max()),
+            NumpyRandomFunc("uniform", low=duration_min, high=duration_max),
+            band="u",
+        )
+    )
     return model
 
 
@@ -574,8 +578,11 @@ def slsn(survey):
 @register_model("slsn_uv", rate_class="slsn", twin_of="slsn", obs_time_window_offset=_SLSN_WINDOW)
 def slsn_uv(survey, *, uv_delta_mag=-1.0, uv_phase_start=-np.inf, uv_phase_end=np.inf, observed_window="u"):
     """SLSN with a UV excess in the rest-frame wavelengths observed in u (U_ONLY_WINDOW_AA)."""
-    from crazy_u.effects import add_rest_uv_mag_effect
-
     model = _slsn(survey, "slsn")  # the parent's node labels (as before the twin existed)
-    return add_rest_uv_mag_effect(model, uv_delta_mag, uv_phase_start=uv_phase_start, uv_phase_end=uv_phase_end,
-                                  observed_window=_window(observed_window))
+    return add_rest_uv_mag_effect(
+        model,
+        uv_delta_mag,
+        uv_phase_start=uv_phase_start,
+        uv_phase_end=uv_phase_end,
+        observed_window=_window(observed_window),
+    )

@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from lightcurvelynx.simulate import simulate_lightcurves
 
 from crazy_u.models import get_model
 from crazy_u.opsims import load_survey
@@ -99,8 +100,18 @@ class Task:
         return np.random.SeedSequence([self.base_seed, _name_key(model), _name_key(self.opsim), self.chunk])
 
 
-def make_tasks(models, opsims, *, opsim_dir, output_dir, chunk_size, base_seed=0, simulate_kwargs=None,
-               noise="poisson", pair_twins=False):
+def make_tasks(
+    models,
+    opsims,
+    *,
+    opsim_dir,
+    output_dir,
+    chunk_size,
+    base_seed=0,
+    simulate_kwargs=None,
+    noise="poisson",
+    pair_twins=False,
+):
     """Build the task list.
 
     Parameters
@@ -158,8 +169,6 @@ def run_task(task, overwrite=False):
 
     Skips (and returns the path of) tasks whose output already exists, unless overwrite.
     """
-    from lightcurvelynx.simulate import simulate_lightcurves
-
     path = task.output_path
     if path.exists() and not overwrite:
         return path

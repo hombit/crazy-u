@@ -47,8 +47,13 @@ def test_redback_peak_abs_mag(passbands, source, priors, mag_range):
 
     z = 0.02
     model = RedbackWrapperModel(
-        source, parameters={**_mid_prior(priors), "redshift": z}, t0=0.0, ra=0.0, dec=0.0,
-        phase_bounds=(1e-3, None), node_label="source",
+        source,
+        parameters={**_mid_prior(priors), "redshift": z},
+        t0=0.0,
+        ra=0.0,
+        dec=0.0,
+        phase_bounds=(1e-3, None),
+        node_label="source",
     )
     mag = _peak_abs_mag(model, passbands, "g", np.linspace(0.1, 60.0, 120), z)
     assert mag_range[0] < mag < mag_range[1]
@@ -67,7 +72,6 @@ def test_lfbot_independent_of_first_time(passbands):
     flux_full = model.evaluate_bandfluxes(passbands, full, np.full(len(full), "g"), state)
     flux_late = model.evaluate_bandfluxes(passbands, late, np.full(len(late), "g"), state)
     np.testing.assert_allclose(flux_late, flux_full[full >= 10.0], rtol=1e-3)
-
 
 
 def test_fast_lfbot_matches_parent_solver():

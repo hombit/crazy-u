@@ -7,6 +7,9 @@ detection results store theirs in the parquet metadata instead.
 
 import hashlib
 import json
+import platform
+import subprocess
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 _PACKAGE_DIR = Path(__file__).parent
@@ -28,10 +31,6 @@ def code_hash(modules):
 
 def environment(packages):
     """Versions needed to reproduce a run: Python, the given packages and the git commit."""
-    import platform
-    import subprocess
-    from importlib.metadata import PackageNotFoundError, version
-
     env = {"python": platform.python_version()}
     for package in ("crazy-u", *packages):
         try:
@@ -43,7 +42,10 @@ def environment(packages):
             ["git", "rev-parse", "HEAD"], cwd=_PACKAGE_DIR, capture_output=True, text=True, check=True
         )
         dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--", "."], cwd=_PACKAGE_DIR, capture_output=True, text=True,
+            ["git", "status", "--porcelain", "--", "."],
+            cwd=_PACKAGE_DIR,
+            capture_output=True,
+            text=True,
             check=False,
         )
         env["git_commit"] = commit.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
@@ -82,7 +84,8 @@ def check_manifest(output_dir, manifest, keys, force=False):
         ]
         if problems and not force:
             raise SystemExit(
-                "Existing outputs do not match this run:\n  " + "\n  ".join(problems)
+                "Existing outputs do not match this run:\n  "
+                + "\n  ".join(problems)
                 + "\nUse a new output directory, --overwrite to redo everything, or --force-resume "
                 "to keep the finished chunks anyway."
             )

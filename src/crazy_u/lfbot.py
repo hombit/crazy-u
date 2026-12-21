@@ -16,6 +16,7 @@ from astropy import constants as const
 from astropy import units as u
 from lightcurvelynx.astro_utils.black_body import eval_blackbody_aa_k
 from lightcurvelynx.models.lfbot_model import LFBOTModel
+from scipy.integrate import solve_ivp
 
 _ODE_START_S = 10.0  # rest-frame seconds after t0; the engine output before that is negligible
 _ODE_END_S = 4000.0 * 86400.0  # rest-frame; extended if later times are requested
@@ -75,16 +76,21 @@ class FixedLFBOTModel(LFBOTModel):
 
     def _energy_solution(self, params, t_end):
         """Dense (E_eq, E_pol)(ln t) for these parameters, solved once and cached."""
-        from scipy.integrate import solve_ivp
-
         key = tuple(sorted((k, float(v)) for k, v in params.items() if np.isscalar(v)))
         hit = self._ode_cache.get(key)
         if hit is not None and hit[0] >= t_end:
             return hit[1:]
         rhs, k_slow, k_fast = _rhs_factory(params)
         t_end = max(t_end, _ODE_END_S)
-        sol = solve_ivp(rhs, [np.log(0.5 * _ODE_START_S), np.log(t_end)], [0.0, 0.0],
-                        method="DOP853", rtol=1e-6, atol=1e30, dense_output=True)
+        sol = solve_ivp(
+            rhs,
+            [np.log(0.5 * _ODE_START_S), np.log(t_end)],
+            [0.0, 0.0],
+            method="DOP853",
+            rtol=1e-6,
+            atol=1e30,
+            dense_output=True,
+        )
         if len(self._ode_cache) >= _CACHE_SIZE:
             self._ode_cache.pop(next(iter(self._ode_cache)))
         self._ode_cache[key] = (t_end, sol.sol, k_slow, k_fast)

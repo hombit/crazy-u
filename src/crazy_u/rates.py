@@ -18,6 +18,8 @@ from functools import cache
 
 import numpy as np
 from astropy.cosmology import Planck18
+from lightcurvelynx.math_nodes.scipy_random import SamplePDF
+from scipy.interpolate import interp1d
 
 
 def madau_dickinson_sfr(z):
@@ -79,8 +81,5 @@ def redshift_pdf(rate_class):
 
 def redshift_sampler(rate_class):
     """A LightCurveLynx node sampling redshifts from the class's event distribution."""
-    from lightcurvelynx.math_nodes.scipy_random import SamplePDF
-    from scipy.interpolate import interp1d
-
     z, pdf = redshift_pdf(rate_class)
     return SamplePDF(interp1d(z, pdf, bounds_error=False, fill_value=0.0), domain=(z[0], z[-1]))

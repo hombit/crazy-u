@@ -8,6 +8,10 @@ are not thread-safe). On a cluster, run one job per node, each with its own OpSi
 import logging
 import traceback
 
+from joblib import Parallel, delayed, parallel_config
+from tqdm import tqdm
+from tqdm.contrib.logging import logging_redirect_tqdm
+
 logger = logging.getLogger(__name__)
 
 
@@ -27,8 +31,6 @@ def run_tasks(tasks, *, backend="loky", n_jobs=1, overwrite=False):
     if backend == "sequential":
         results = _collect((_safe_run_task(task, overwrite) for task in tasks), len(tasks))
     elif backend == "loky":
-        from joblib import Parallel, delayed, parallel_config
-
         calls = (delayed(_safe_run_task)(task, overwrite) for task in tasks)
         with parallel_config(backend="loky", n_jobs=n_jobs):
             results = _collect(Parallel(return_as="generator_unordered")(calls), len(tasks))
@@ -42,9 +44,6 @@ def _collect(results_iter, total):
 
     Each finished task is also logged, so a log file shows progress without the bar.
     """
-    from tqdm import tqdm
-    from tqdm.contrib.logging import logging_redirect_tqdm
-
     results = []
     failed = 0
     with logging_redirect_tqdm(), tqdm(total=total, unit="task", dynamic_ncols=True, disable=None) as bar:

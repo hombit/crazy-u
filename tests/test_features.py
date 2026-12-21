@@ -1,4 +1,3 @@
-
 import nested_pandas as npd
 import numpy as np
 import pandas as pd
@@ -72,7 +71,9 @@ def test_run_features_one_file(opsim_dir, tmp_path):
     assert set(feature_names()) <= set(features.columns)
     # Exactly the observed objects are kept.
     observed = sim.loc[sim["nobs"] > 0]
-    assert sorted(zip(features["model"], features["object_id"])) == sorted(zip(observed["model"], observed["object_id"]))
+    assert sorted(zip(features["model"], features["object_id"])) == sorted(
+        zip(observed["model"], observed["object_id"])
+    )
     assert (features["seed"] == 0).all() and not features["is_uv_anomaly"].any()
 
 

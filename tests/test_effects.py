@@ -69,8 +69,14 @@ def test_phase_window():
     times = t0 + (1 + z) * np.array([-1.0, 0.5, 2.0, 5.0])  # rest phases -1, 0.5, 2, 5
     effect = RestUVMagEffect(-1.0, cutoff=LYMAN_ALPHA_AA, observer_frame_input=True)
     out = effect.apply(
-        flux, times=times, wavelengths=waves, uv_delta_mag=-1.0,
-        uv_phase_start=0.0, uv_phase_end=2.0, redshift=z, t0=t0,
+        flux,
+        times=times,
+        wavelengths=waves,
+        uv_delta_mag=-1.0,
+        uv_phase_start=0.0,
+        uv_phase_end=2.0,
+        redshift=z,
+        t0=t0,
     )
     boost = 10**0.4
     np.testing.assert_allclose(out, [[1, 1], [boost, 1], [boost, 1], [1, 1]])
@@ -100,8 +106,13 @@ def test_redback_model_observer_frame_input():
         return RedbackWrapperModel(
             "arnett",
             parameters={
-                "f_nickel": 0.1, "mej": 5.0, "vej": 1e4, "kappa": 0.1,
-                "kappa_gamma": 10.0, "temperature_floor": 3000.0, "redshift": z,
+                "f_nickel": 0.1,
+                "mej": 5.0,
+                "vej": 1e4,
+                "kappa": 0.1,
+                "kappa_gamma": 10.0,
+                "temperature_floor": 3000.0,
+                "redshift": z,
             },
             t0=t0,
             ra=0.0,
@@ -111,9 +122,7 @@ def test_redback_model_observer_frame_input():
         )
 
     plain = make()
-    modified = add_rest_uv_mag_effect(
-        make(), -1.0, uv_phase_start=2.0, uv_phase_end=10.0, cutoff=LYMAN_ALPHA_AA
-    )
+    modified = add_rest_uv_mag_effect(make(), -1.0, uv_phase_start=2.0, uv_phase_end=10.0, cutoff=LYMAN_ALPHA_AA)
     assert modified.apply_redshift is False
 
     edge = (1 + z) * LYMAN_ALPHA_AA  # 2431 A observed

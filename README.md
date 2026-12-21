@@ -9,6 +9,7 @@ The pipeline is in `src/crazy_u`, the config of the simulations used in the draf
 
 ```sh
 uv sync --extra dev
+uv run pre-commit install                        # ruff check and format on commit
 uv run crazy-u-sim prefetch configs/uonly.toml   # download the OpSims
 uv run crazy-u-sim run configs/uonly.toml        # simulate; rerun to resume
 uv run crazy-u-sim status configs/uonly.toml     # progress

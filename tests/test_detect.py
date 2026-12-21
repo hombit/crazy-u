@@ -16,8 +16,10 @@ from crazy_u.features import feature_names
 
 def _results(output_dir):
     """All ranks files of a results directory, with an opsim column."""
-    return pd.concat((pd.read_parquet(path).assign(opsim=path.parent.name)
-                      for path in sorted(output_dir.glob("*/ranks.parquet"))), ignore_index=True)
+    return pd.concat(
+        (pd.read_parquet(path).assign(opsim=path.parent.name) for path in sorted(output_dir.glob("*/ranks.parquet"))),
+        ignore_index=True,
+    )
 
 
 def _features(rng, model, n, shift, is_uv_anomaly, seed):
@@ -40,12 +42,15 @@ def test_anomaly_ranks_and_metrics():
 def test_isolation_forest_trained_on_normals(tmp_path):
     rng = np.random.default_rng(0)
     for seed in (1, 2):  # seeds of one OpSim are pooled
-        frame = pd.concat([
-            _features(rng, "normal_a", 1000, 0.0, False, seed),
-            _features(rng, "normal_b", 1000, 0.5, False, seed),
-            _features(rng, "weird", 10, 6.0, True, seed),
-            _features(rng, "subtle", 10, 0.0, True, seed),
-        ], ignore_index=True)
+        frame = pd.concat(
+            [
+                _features(rng, "normal_a", 1000, 0.0, False, seed),
+                _features(rng, "normal_b", 1000, 0.5, False, seed),
+                _features(rng, "weird", 10, 6.0, True, seed),
+                _features(rng, "subtle", 10, 0.0, True, seed),
+            ],
+            ignore_index=True,
+        )
         path = tmp_path / "features" / "fake_opsim" / f"seed{seed}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         frame.to_parquet(path)
@@ -73,15 +78,19 @@ def test_classifier_and_ties(tmp_path):
     assert list(anomaly_ranks(np.array([0.0, 0.0, 1.0]), np.array([0.0]), ties="half")) == [2.0]
 
     rng = np.random.default_rng(1)
-    frame = pd.concat([
-        _features(rng, "normal_a", 600, 0.0, False, 1),
-        _features(rng, "weird", 30, 3.0, True, 1),
-    ], ignore_index=True)
+    frame = pd.concat(
+        [
+            _features(rng, "normal_a", 600, 0.0, False, 1),
+            _features(rng, "weird", 30, 3.0, True, 1),
+        ],
+        ignore_index=True,
+    )
     path = tmp_path / "features" / "fake_opsim" / "seed1.parquet"
     path.parent.mkdir(parents=True)
     frame.to_parquet(path)
     # Repeated cross-validation: one row per repeat.
     from crazy_u.detect import bootstrap_metrics
+
     out = tmp_path / "lightgbm"
     run_classifier(tmp_path / "features", out, params={"n_estimators": 30, "min_child_samples": 5}, n_repeats=2)
     results = _results(out)
@@ -99,10 +108,13 @@ def test_bootstrap_spreads_around_the_point_estimates(tmp_path):
 
     rng = np.random.default_rng(3)
     for opsim in ("baseline_fake", "other_fake"):
-        frame = pd.concat([
-            _features(rng, "normal_a", 1500, 0.0, False, 1),
-            _features(rng, "odd", 60, 0.3, True, 1),
-        ], ignore_index=True)
+        frame = pd.concat(
+            [
+                _features(rng, "normal_a", 1500, 0.0, False, 1),
+                _features(rng, "odd", 60, 0.3, True, 1),
+            ],
+            ignore_index=True,
+        )
         path = tmp_path / "features" / opsim / "seed1.parquet"
         path.parent.mkdir(parents=True)
         frame.to_parquet(path)
@@ -133,8 +145,13 @@ def test_bootstrap_without_resampling_is_the_point_estimate():
 
     rng = np.random.default_rng(4)
     normal, odd = rng.normal(size=500), rng.normal(-1.0, 1.0, size=40)
-    scores = pd.DataFrame({"model": ["n"] * 500 + ["odd"] * 40, "is_uv_anomaly": [False] * 500 + [True] * 40,
-                           "score_nsub64": np.concatenate([normal, odd])})
+    scores = pd.DataFrame(
+        {
+            "model": ["n"] * 500 + ["odd"] * 40,
+            "is_uv_anomaly": [False] * 500 + [True] * 40,
+            "score_nsub64": np.concatenate([normal, odd]),
+        }
+    )
     boot = bootstrap_metrics(scores, n_boot=1, random_seed=Identity())
     expected = rank_metrics(anomaly_ranks(np.sort(normal), odd), len(normal))
     for metric, value in expected.items():
@@ -187,8 +204,10 @@ def test_paper_figure(tmp_path):
 
     rng = np.random.default_rng(5)
     for opsim, shift in (("baseline_fake", 1.0), ("other_fake", 2.0)):
-        frame = pd.concat([_features(rng, "normal_a", 800, 0.0, False, 1),
-                           _features(rng, "tde_uv", 40, shift, True, 1)], ignore_index=True)
+        frame = pd.concat(
+            [_features(rng, "normal_a", 800, 0.0, False, 1), _features(rng, "tde_uv", 40, shift, True, 1)],
+            ignore_index=True,
+        )
         path = tmp_path / "features" / opsim / "seed1.parquet"
         path.parent.mkdir(parents=True)
         frame.to_parquet(path)

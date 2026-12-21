@@ -28,20 +28,36 @@ rest-frame effective wavelength; tau, shared by all bands in EzTaoX, at 4000 A r
 kernel sigma of each band is SF_inf / sqrt(2) and tau is stretched by (1 + z) to observer days.
 """
 
-import subprocess
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+import pooch
+from astropy.cosmology import Planck18
+from astropy.io import fits
+from lightcurvelynx.astro_utils.passbands import PassbandGroup
+
+from crazy_u.effects import MadauIGMEffect
 
 TEMPLATE_URL = "https://archive.stsci.edu/hlsps/reference-atlases/cdbs/grid/comp_qso/optical_nir_qso_sed_001.fits"
 TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "data" / "templates" / "optical_nir_qso_sed_001.fits"
+TEMPLATE_SHA256 = "3bc056d8cc404d3d257a2fe419ca214464f56f61bc1a44a918b6780e52f45bb2"
 BANDS = tuple("ugrizy")
 
 # Palanque-Delabrouille et al. (2016), Table 4, PLE+LEDE.
 PD16 = {
-    "M_star_0": -22.25, "log_phi_star_0": -5.93, "alpha": -3.89, "beta": -1.47,
-    "k1": 1.59, "k2": -0.36, "c1a": -0.46, "c1b": -0.06, "c2": -0.14, "c3": 0.32, "z_p": 2.2,
+    "M_star_0": -22.25,
+    "log_phi_star_0": -5.93,
+    "alpha": -3.89,
+    "beta": -1.47,
+    "k1": 1.59,
+    "k2": -0.36,
+    "c1a": -0.46,
+    "c1b": -0.06,
+    "c2": -0.14,
+    "c3": 0.32,
+    "z_p": 2.2,
 }
 # MacLeod et al. (2010), Table 1, D = E = 0 rows: (A, B, C) of log f = A + B log(lambda/4000) + C (M_i + 23).
 MACLEOD10_SF = (-0.618, -0.479, 0.090)
@@ -68,24 +84,17 @@ def qlf_pd16(m_g, z):
     return 10.0**log_phi / (10.0 ** (0.4 * (alpha + 1) * dm) + 10.0 ** (0.4 * (beta + 1) * dm))
 
 
-def fetch_template(force=False):
-    """Download the composite quasar spectrum with the system curl, once."""
-    if TEMPLATE_PATH.exists() and not force:
-        return TEMPLATE_PATH
-    TEMPLATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    part = TEMPLATE_PATH.with_name(TEMPLATE_PATH.name + ".part")
-    cmd = ["curl", "--fail", "--location", "--retry", "3", "--output", str(part), TEMPLATE_URL]
-    if subprocess.run(cmd, check=False).returncode != 0:
-        raise RuntimeError(f"curl failed for {TEMPLATE_URL}")
-    part.rename(TEMPLATE_PATH)
+def fetch_template():
+    """The composite quasar spectrum, downloaded once and checked against TEMPLATE_SHA256."""
+    pooch.retrieve(
+        TEMPLATE_URL, known_hash=f"sha256:{TEMPLATE_SHA256}", fname=TEMPLATE_PATH.name, path=TEMPLATE_PATH.parent
+    )
     return TEMPLATE_PATH
 
 
 @lru_cache(maxsize=1)
 def template():
     """Rest-frame (wavelength [A], f_lambda) of the composite, with a power-law continuum below 1200 A."""
-    from astropy.io import fits
-
     with fits.open(fetch_template()) as hdul:
         wave = np.asarray(hdul[1].data["WAVELENGTH"], float)
         flam = np.asarray(hdul[1].data["FLUX"], float)
@@ -98,16 +107,12 @@ def template():
 
 @lru_cache(maxsize=1)
 def _passbands():
-    from lightcurvelynx.astro_utils.passbands import PassbandGroup
-
     group = PassbandGroup.from_preset("LSST")
     return {band: group[f"LSST_{band}"] for band in BANDS}
 
 
 def band_offsets(z):
     """A_b(z) = m_b - DM for the template at redshift z, up to a common constant: (len(z), 6)."""
-    from crazy_u.effects import MadauIGMEffect
-
     wave_rest, flam = template()
     fnu_rest = flam * wave_rest**2  # f_nu up to a constant
     out = np.empty((len(np.atleast_1d(z)), len(BANDS)))
@@ -150,9 +155,6 @@ def population_table(dz=0.01, dm=0.05):
     TableSampler draws rows with these weights; the grid (dz = 0.01, dM = 0.05 mag) is fine
     compared with the magnitude errors and the variability amplitudes.
     """
-    import pandas as pd
-    from astropy.cosmology import Planck18
-
     z = np.arange(Z_RANGE[0] + dz / 2, Z_RANGE[1], dz)
     m = np.arange(M_G_RANGE[0] + dm / 2, M_G_RANGE[1], dm)
     offsets = band_offsets(z)

@@ -103,8 +103,15 @@ def test_paired_twins(opsim_dir, tmp_path):
     """With pair_twins, a twin built on its parent's model (tde_uv) has object i of chunk k equal
     to parent object i of chunk k (same redshift, t0, position), with independent noise; the
     twin takes the parent's chunk size."""
-    tasks = make_tasks({"tde": 6, "tde_uv": 6}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path,
-                       chunk_size={"default": 2, "tde": 3}, base_seed=5, pair_twins=True)
+    tasks = make_tasks(
+        {"tde": 6, "tde_uv": 6},
+        ["fake_a"],
+        opsim_dir=opsim_dir,
+        output_dir=tmp_path,
+        chunk_size={"default": 2, "tde": 3},
+        base_seed=5,
+        pair_twins=True,
+    )
     twin_tasks = [t for t in tasks if t.model == "tde_uv"]
     assert [t.num_samples for t in twin_tasks] == [3, 3] and all(t.pair_with == "tde" for t in twin_tasks)
     done, failed = run_tasks(tasks, backend="sequential")
@@ -114,31 +121,51 @@ def test_paired_twins(opsim_dir, tmp_path):
     for column in ("z", "t0", "ra", "dec"):
         np.testing.assert_allclose(parent[column].to_numpy(), twin[column].to_numpy())
     with pytest.raises(ValueError, match="pair_twins"):
-        make_tasks({"tde": 6, "tde_uv": 5}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path, chunk_size=3,
-                   pair_twins=True)
+        make_tasks(
+            {"tde": 6, "tde_uv": 5}, ["fake_a"], opsim_dir=opsim_dir, output_dir=tmp_path, chunk_size=3, pair_twins=True
+        )
 
 
-@pytest.mark.parametrize("parent,twin,expected", [
-    ("sn_ia_salt3", "sn_ia_salt3_early_uv", {  # sncosmo
-        "sn_ia_salt3": (0.16547378088973874, 89.84291189879367, 32325.107914307624),
-        "sn_ia_salt3_early_uv": (0.16547378088973874, 225.2323982087882, 32325.107914307624),
-    }),
-    ("tde", "tde_uv", {  # redback
-        "tde": (0.3731163306699581, -277.46959911281493, 1451.4121273199985),
-        "tde_uv": (0.3731163306699581, -40.420543293439785, 3354.5415415919915),
-    }),
-])
+@pytest.mark.parametrize(
+    "parent,twin,expected",
+    [
+        (
+            "sn_ia_salt3",
+            "sn_ia_salt3_early_uv",
+            {  # sncosmo
+                "sn_ia_salt3": (0.16547378088973874, 89.84291189879367, 32325.107914307624),
+                "sn_ia_salt3_early_uv": (0.16547378088973874, 225.2323982087882, 32325.107914307624),
+            },
+        ),
+        (
+            "tde",
+            "tde_uv",
+            {  # redback
+                "tde": (0.3731163306699581, -277.46959911281493, 1451.4121273199985),
+                "tde_uv": (0.3731163306699581, -40.420543293439785, 3354.5415415919915),
+            },
+        ),
+    ],
+)
 def test_simulation_regression(opsim_dir, tmp_path, parent, twin, expected):
     """Pinned values of a small run and its paired twin: any change to what the simulation
     produces for a given seed fails here. Change the numbers only for an intended model change.
     expected: model -> (redshift, first noisy flux, peak noiseless flux) of the first object."""
-    tasks = make_tasks({parent: 5, twin: 5}, ["fake_a"], opsim_dir=opsim_dir,
-                       output_dir=tmp_path, chunk_size=5, base_seed=20261217, pair_twins=True)
+    tasks = make_tasks(
+        {parent: 5, twin: 5},
+        ["fake_a"],
+        opsim_dir=opsim_dir,
+        output_dir=tmp_path,
+        chunk_size=5,
+        base_seed=20261217,
+        pair_twins=True,
+    )
     done, failed = run_tasks(tasks, backend="sequential")
     assert not failed, failed[0][1]
     first = {path.parent.name: pd.read_parquet(path).iloc[0] for _, path in done}
     for model, (z, flux, peak) in expected.items():
         row = first[model]
         lc = row["lightcurve"]
-        np.testing.assert_allclose([row["z"], lc["flux"][0], np.max(lc["flux_perfect"])], [z, flux, peak],
-                                   rtol=1e-6, err_msg=model)
+        np.testing.assert_allclose(
+            [row["z"], lc["flux"][0], np.max(lc["flux_perfect"])], [z, flux, peak], rtol=1e-6, err_msg=model
+        )

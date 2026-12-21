@@ -46,12 +46,17 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
+import lightgbm
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+from coniferest.isoforest import IsolationForest
+from joblib import Parallel, delayed
+from sklearn.model_selection import StratifiedKFold
 
 from crazy_u.features import feature_names
+from crazy_u.manifest import code_hash, environment
 
 logger = logging.getLogger(__name__)
 
@@ -227,8 +232,11 @@ def load_or_train(path, train, expected, overwrite=False):
     if path.exists() and not overwrite:
         with open(path, "rb") as f:
             model = pickle.load(f)
-        differ = [key for key, value in expected.items()
-                  if not (np.array_equal(model.get(key), value) if key == "fill" else model.get(key) == value)]
+        differ = [
+            key
+            for key, value in expected.items()
+            if not (np.array_equal(model.get(key), value) if key == "fill" else model.get(key) == value)
+        ]
         if differ:
             raise SystemExit(f"{path} was trained with other {', '.join(differ)}: use --overwrite")
         return model
@@ -244,8 +252,13 @@ def load_or_train(path, train, expected, overwrite=False):
 
 def _metric_row(setting, anomaly_class, ranks, n_normal):
     """One row of ranks.parquet: the method setting (a dict), the class, the sizes, rank_metrics."""
-    return {**setting, "anomaly_class": anomaly_class, "n_normal": n_normal, "n_anomalies": len(ranks),
-            **rank_metrics(ranks, n_normal)}
+    return {
+        **setting,
+        "anomaly_class": anomaly_class,
+        "n_normal": n_normal,
+        "n_anomalies": len(ranks),
+        **rank_metrics(ranks, n_normal),
+    }
 
 
 def _run_per_opsim(features_dir, output_dir, opsims, settings, *, ties, overwrite, evaluate):
@@ -278,8 +291,18 @@ def _run_per_opsim(features_dir, output_dir, opsims, settings, *, ties, overwrit
 # LightGBM classifier (the paper's method)
 
 
-def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=None, random_state=0, n_repeats=1,
-                   n_jobs=-1, overwrite=False):
+def run_classifier(
+    features_dir,
+    output_dir,
+    opsims=None,
+    *,
+    n_folds=5,
+    params=None,
+    random_state=0,
+    n_repeats=1,
+    n_jobs=-1,
+    overwrite=False,
+):
     """The paper's method. For each OpSim and anomaly class, a LightGBM classifier separates
     normal (0) from that class (1), with no class weights, and handles NaN itself. Every object
     is scored out of fold (stratified K-fold), and the anomalies are ranked among the normals by
@@ -290,8 +313,6 @@ def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=N
     noise. Writes ranks.parquet (a ``repeat`` column) and scores.parquet (a
     ``score_r<repeat>_<class>`` column per repeat and class) per OpSim.
     """
-    from crazy_u.manifest import code_hash, environment
-
     params = {**LIGHTGBM_PARAMS, **(params or {})}
     settings = {
         "method": "LightGBM classifier, normal vs one anomaly class",
@@ -320,20 +341,20 @@ def run_classifier(features_dir, output_dir, opsims=None, *, n_folds=5, params=N
                 column = columns[classifier_score_column(repeat, anomaly_class)] = np.full(len(frame), np.nan)
                 column[selected] = -probability
                 rows.append(_metric_row({"repeat": repeat}, anomaly_class, ranks, int((~y).sum())))
-                logger.info(f"{opsim_dir.name} / {anomaly_class} / repeat {repeat}: recall at 0.1% of normals "
-                            f"{rows[-1][recall_metric(1e-3)]:.3f}, rank of the 10th anomaly "
-                            f"{rows[-1]['log10_rank_top10']:.2f} (log10) of {len(y)}")
+                logger.info(
+                    f"{opsim_dir.name} / {anomaly_class} / repeat {repeat}: recall at 0.1% of normals "
+                    f"{rows[-1][recall_metric(1e-3)]:.3f}, rank of the 10th anomaly "
+                    f"{rows[-1]['log10_rank_top10']:.2f} (log10) of {len(y)}"
+                )
         return columns, rows
 
-    return _run_per_opsim(features_dir, output_dir, opsims, settings, ties="half", overwrite=overwrite,
-                          evaluate=evaluate)
+    return _run_per_opsim(
+        features_dir, output_dir, opsims, settings, ties="half", overwrite=overwrite, evaluate=evaluate
+    )
 
 
 def _out_of_fold_probability(x, y, params, n_folds, random_state, n_jobs):
     """Out-of-fold LightGBM probabilities of class 1 from stratified K-fold cross-validation."""
-    import lightgbm
-    from sklearn.model_selection import StratifiedKFold
-
     probability = np.empty(len(y))
     folds = list(StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=random_state).split(x, y))
 
@@ -357,12 +378,16 @@ def _out_of_fold_probability(x, y, params, n_folds, random_state, n_jobs):
 
 def train_forest(x_normal, fill, *, n_trees, n_subsamples, random_seed, n_jobs=-1):
     """An IsolationForest trained on (NaN-filled) normal objects, as a picklable dict."""
-    from coniferest.isoforest import IsolationForest
-
     forest = IsolationForest(n_trees=n_trees, n_subsamples=n_subsamples, random_seed=random_seed, n_jobs=n_jobs)
     forest.fit(fill_nan(x_normal, fill))
-    return {"forest": forest, "features": detection_features(), "fill": fill, "random_seed": random_seed,
-            "n_subsamples": n_subsamples, "n_trees": n_trees}
+    return {
+        "forest": forest,
+        "features": detection_features(),
+        "fill": fill,
+        "random_seed": random_seed,
+        "n_subsamples": n_subsamples,
+        "n_trees": n_trees,
+    }
 
 
 def score(model, x):
@@ -370,12 +395,19 @@ def score(model, x):
     return model["forest"].score_samples(fill_nan(x, model["fill"]))
 
 
-def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=N_SUBSAMPLES, n_trees=5000,
-                         random_seed=0, n_jobs=-1, overwrite=False):
+def run_isolation_forest(
+    features_dir,
+    output_dir,
+    opsims=None,
+    *,
+    n_subsamples=N_SUBSAMPLES,
+    n_trees=5000,
+    random_seed=0,
+    n_jobs=-1,
+    overwrite=False,
+):
     """IsolationForest experiments: one forest per n_subsamples value, trained on normal
     objects, evaluated on each anomaly class; one result file per OpSim."""
-    from crazy_u.manifest import code_hash, environment
-
     settings = {
         "method": "IsolationForest trained on normal classes",
         "n_subsamples": list(n_subsamples),
@@ -398,7 +430,9 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=
             model = load_or_train(
                 opsim_dir / "forests" / f"nsub{n_sub}.pkl",
                 partial(train_forest, x[normal], fill, n_jobs=n_jobs, **forest_settings),
-                {**forest_settings, "features": settings["features"], "fill": fill}, overwrite=overwrite)
+                {**forest_settings, "features": settings["features"], "fill": fill},
+                overwrite=overwrite,
+            )
             object_scores = columns[forest_score_column(n_sub)] = score(model, x)
             normal_scores = np.sort(object_scores[normal])
             for anomaly_class in anomaly_classes(frame):
@@ -407,8 +441,9 @@ def run_isolation_forest(features_dir, output_dir, opsims=None, *, n_subsamples=
             logger.info(f"{opsim_dir.name}: n_subsamples={n_sub} done")
         return columns, rows
 
-    return _run_per_opsim(features_dir, output_dir, opsims, settings, ties="none", overwrite=overwrite,
-                          evaluate=evaluate)
+    return _run_per_opsim(
+        features_dir, output_dir, opsims, settings, ties="none", overwrite=overwrite, evaluate=evaluate
+    )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -460,21 +495,22 @@ def bootstrap_metrics(scores, n_boot=1000, random_seed=0, ties="none", n_jobs=-1
         valid = ~np.isnan(values)  # every normal has a score; a NaN one would be left out
         order = np.flatnonzero(valid)[np.argsort(values[valid], kind="stable")]
         sorted_normals[column] = (values[order], order)
-    anomalies = {c: {column: scores[column].to_numpy()[model == c] for *_, cc, column in columns if cc == c}
-                 for c in classes}
+    anomalies = {
+        c: {column: scores[column].to_numpy()[model == c] for *_, cc, column in columns if cc == c} for c in classes
+    }
     n_normal = int(normal.sum())
     args = (sorted_normals, anomalies, columns, classes, n_normal, ties)
     if hasattr(random_seed, "integers"):
         return pd.DataFrame(_bootstrap_block(random_seed, range(n_boot), *args))
 
-    from joblib import Parallel, delayed
-
     starts = range(0, n_boot, BOOTSTRAP_BLOCK)
     seeds = np.random.SeedSequence(random_seed).spawn(len(starts))
     blocks = Parallel(n_jobs=n_jobs, backend="loky")(
-        delayed(_bootstrap_block)(np.random.default_rng(seed), range(start, min(start + BOOTSTRAP_BLOCK, n_boot)),
-                                  *args)
-        for seed, start in zip(seeds, starts))
+        delayed(_bootstrap_block)(
+            np.random.default_rng(seed), range(start, min(start + BOOTSTRAP_BLOCK, n_boot)), *args
+        )
+        for seed, start in zip(seeds, starts)
+    )
     return pd.DataFrame([row for block in blocks for row in block])
 
 
@@ -483,19 +519,29 @@ def _bootstrap_block(rng, replicates, sorted_normals, anomalies, columns, classe
     rows = []
     for replicate in replicates:
         counts = np.bincount(rng.integers(n_normal, size=n_normal), minlength=n_normal)
-        cumulative = {column: np.concatenate([[0], np.cumsum(counts[order])])
-                      for column, (_, order) in sorted_normals.items()}
+        cumulative = {
+            column: np.concatenate([[0], np.cumsum(counts[order])]) for column, (_, order) in sorted_normals.items()
+        }
         for anomaly_class in classes:
             n = len(next(iter(anomalies[anomaly_class].values())))
             sample = rng.integers(n, size=n)
             for repeat, n_sub, cc, column in columns:
                 if cc != anomaly_class:
                     continue
-                ranks = anomaly_ranks(sorted_normals[column][0], anomalies[anomaly_class][column][sample], ties,
-                                      cumulative[column])
-                rows.append({"replicate": replicate, "repeat": repeat, "n_subsamples": n_sub,
-                             "anomaly_class": anomaly_class, "n_normal": n_normal, "n_anomalies": n,
-                             **rank_metrics(ranks, n_normal)})
+                ranks = anomaly_ranks(
+                    sorted_normals[column][0], anomalies[anomaly_class][column][sample], ties, cumulative[column]
+                )
+                rows.append(
+                    {
+                        "replicate": replicate,
+                        "repeat": repeat,
+                        "n_subsamples": n_sub,
+                        "anomaly_class": anomaly_class,
+                        "n_normal": n_normal,
+                        "n_anomalies": n,
+                        **rank_metrics(ranks, n_normal),
+                    }
+                )
     return rows
 
 
@@ -514,8 +560,9 @@ def run_bootstrap(output_dir, n_boot=1000, random_seed=0, overwrite=False, n_job
         # Independent resamplings per OpSim: the seed is combined with the OpSim name.
         seed = [random_seed, zlib.crc32(scores_path.parent.name.encode())]
         logger.info(f"{scores_path.parent.name}: {n_boot} bootstrap replicates")
-        frame = bootstrap_metrics(scores, n_boot=n_boot, random_seed=seed, ties=settings.get("ties", "none"),
-                                  n_jobs=n_jobs)
+        frame = bootstrap_metrics(
+            scores, n_boot=n_boot, random_seed=seed, ties=settings.get("ties", "none"), n_jobs=n_jobs
+        )
         write_parquet(path, frame, {**settings, "n_boot": n_boot, "bootstrap_random_seed": random_seed})
     return paths
 

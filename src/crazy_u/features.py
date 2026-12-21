@@ -29,7 +29,10 @@ import logging
 import os
 from pathlib import Path
 
+import light_curve as licu
+import nested_pandas as npd
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -53,8 +56,6 @@ _MAG_PER_LN = 2.5 / np.log(10.0)
 
 def _band_extractor():
     """Per-band variability and shape features: evaluated in each of BANDS separately."""
-    import light_curve as licu
-
     bands = list(BANDS)
     return licu.Extractor(
         licu.ReducedChi2(transform=True, bands=bands),
@@ -69,8 +70,6 @@ def _band_extractor():
 
 def _bazin_extractor():
     """Bazin fits in each of BANDS with the Ceres solver."""
-    import light_curve as licu
-
     return licu.BazinFit("ceres", bands=list(BANDS))
 
 
@@ -186,9 +185,6 @@ def chunk_features(sim_path, seed, n_jobs=-1):
     Observations with null or NaN values are dropped, and objects without any left (never
     observed, or only invalid points) are skipped.
     """
-    import nested_pandas as npd
-    import pandas as pd
-
     sim = npd.read_parquet(sim_path, columns=[*ID_COLUMNS, "lightcurve"])
     # nested-pandas makes light curves emptied by dropna null, so the second dropna skips them.
     sim = sim.dropna(subset=[f"lightcurve.{name}" for name in ("mjd", "filter", "flux", "fluxerr")])

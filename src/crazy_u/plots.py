@@ -2,8 +2,10 @@
 
 from pathlib import Path
 
+import matplotlib as mpl
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 
 from crazy_u.detect import read_bootstrap
 
@@ -30,8 +32,10 @@ def recall_with_spread(results_dir, metric, baseline=None):
     sigma of a repeat mean: sigma^2 = bootstrap variance of the repeat-averaged metric + variance
     between repeats / n_repeats. The OpSims are independent samples, so for a difference the two
     OpSims' variances add."""
-    ranks = pd.concat(pd.read_parquet(path).assign(opsim=path.parent.name)
-                      for path in sorted(Path(results_dir).glob("*/ranks.parquet")))
+    ranks = pd.concat(
+        pd.read_parquet(path).assign(opsim=path.parent.name)
+        for path in sorted(Path(results_dir).glob("*/ranks.parquet"))
+    )
     opsims = sorted(ranks["opsim"].unique())
     base = baseline or next(o for o in opsims if o.startswith("baseline"))
     opsims = [base] + [o for o in opsims if o != base]
@@ -51,28 +55,46 @@ def recall_with_spread(results_dir, metric, baseline=None):
 PAPER_WIDTH_IN = 7.1  # AASTeX 7 text width (513 pt): figures are drawn at their printed size
 
 
-def plot_recall(results_dir, path, metric="recall_at_0.001_normals", baseline=None, xlabel="recall at 0.1%",
-                width=PAPER_WIDTH_IN, fontsize=10):
+def plot_recall(
+    results_dir,
+    path,
+    metric="recall_at_0.001_normals",
+    baseline=None,
+    xlabel="recall at 0.1%",
+    width=PAPER_WIDTH_IN,
+    fontsize=10,
+):
     """Dot plot of a recall-type metric, drawn at its printed width: one row per anomaly class;
     the first panel is the baseline value, each further panel OpSim - baseline (positive: more
     of the class found). Bars are +-1 sigma; markers are filled where a difference exceeds 2 sigma."""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
     value, sigma = recall_with_spread(results_dir, metric, baseline)
     opsims = list(value.columns)
     classes = sorted(value.index, key=lambda c: value.loc[c, opsims[0]])
-    style = {"font.family": "serif", "font.serif": ["STIXGeneral", "Times New Roman", "DejaVu Serif"],
-             "mathtext.fontset": "stix", "font.size": fontsize, "axes.labelsize": fontsize,
-             "axes.titlesize": fontsize, "xtick.labelsize": fontsize, "ytick.labelsize": fontsize,
-             "axes.linewidth": 0.8, "xtick.direction": "in", "ytick.direction": "in",
-             "xtick.top": True, "ytick.right": True, "text.color": "black", "axes.labelcolor": "black",
-             "xtick.color": "black", "ytick.color": "black", "axes.edgecolor": "black"}
-    with plt.rc_context(style):
-        fig, axes = plt.subplots(1, len(opsims), figsize=(width, 0.3 * len(classes) + 1.0), sharey=True,
-                                 gridspec_kw={"wspace": 0.06, "width_ratios": [1.15] + [1] * (len(opsims) - 1)})
+    style = {
+        "font.family": "serif",
+        "font.serif": ["STIXGeneral", "Times New Roman", "DejaVu Serif"],
+        "mathtext.fontset": "stix",
+        "font.size": fontsize,
+        "axes.labelsize": fontsize,
+        "axes.titlesize": fontsize,
+        "xtick.labelsize": fontsize,
+        "ytick.labelsize": fontsize,
+        "axes.linewidth": 0.8,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "xtick.top": True,
+        "ytick.right": True,
+        "text.color": "black",
+        "axes.labelcolor": "black",
+        "xtick.color": "black",
+        "ytick.color": "black",
+        "axes.edgecolor": "black",
+    }
+    with mpl.rc_context(style):
+        fig = Figure(figsize=(width, 0.3 * len(classes) + 1.0))
+        axes = fig.subplots(
+            1, len(opsims), sharey=True, gridspec_kw={"wspace": 0.06, "width_ratios": [1.15] + [1] * (len(opsims) - 1)}
+        )
         y = np.arange(len(classes))
         for c, (ax, opsim) in enumerate(zip(axes, opsims)):
             v = value.loc[classes, opsim].to_numpy(float)
@@ -81,8 +103,16 @@ def plot_recall(results_dir, path, metric="recall_at_0.001_normals", baseline=No
             significant = np.abs(v) > 2 * e if c else np.ones(len(v), bool)
             for filled in (False, True):
                 m = significant == filled
-                ax.plot(v[m], y[m], "o", markersize=4.5, markeredgewidth=0.9, markeredgecolor="black",
-                        markerfacecolor="black" if filled else "white", zorder=3)
+                ax.plot(
+                    v[m],
+                    y[m],
+                    "o",
+                    markersize=4.5,
+                    markeredgewidth=0.9,
+                    markeredgecolor="black",
+                    markerfacecolor="black" if filled else "white",
+                    zorder=3,
+                )
             ax.axvline(0, color="black", linewidth=0.6, linestyle="--", zorder=0)
             ax.set_title("baseline" if c == 0 else _short_opsim(opsim).replace("_timing_bands", ""), pad=4)
             ax.set_ylim(-0.6, len(classes) - 0.4)
@@ -101,5 +131,4 @@ def plot_recall(results_dir, path, metric="recall_at_0.001_normals", baseline=No
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
     return path
