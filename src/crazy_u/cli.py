@@ -164,8 +164,8 @@ def cmd_run(args):
 
 
 def _bar(done, total, width=30):
-    filled = round(width * done / total) if total else width
-    return f"[{'#' * filled}{'.' * (width - filled)}] {done:>5}/{total:<5} {100 * done / max(total, 1):5.1f}%"
+    filled = round(width * done / total)
+    return f"[{'#' * filled}{'.' * (width - filled)}] {done:>5}/{total:<5} {100 * done / total:5.1f}%"
 
 
 def status_report(config):
@@ -242,12 +242,12 @@ def cmd_features(args):
     return 0
 
 
-def _detection_args(parser, method, n_jobs_help=None):
+def _detection_args(parser, method):
     """Options the detection commands share: where to read and write, which OpSims, n_jobs, overwrite."""
     parser.add_argument("--features-dir", default=FEATURES_DIR)
     parser.add_argument("--output-dir", default=f"{DETECTION_DIR}/{method}")
     parser.add_argument("--opsims", nargs="+", help="default: all OpSims in features-dir")
-    parser.add_argument("--n-jobs", type=int, default=-1, help=n_jobs_help)
+    parser.add_argument("--n-jobs", type=int, default=-1, help="parallel processes (-1: all cores)")
     parser.add_argument("--overwrite", action="store_true")
 
 
@@ -335,7 +335,7 @@ def cmd_isoforest(args):
 def _aadforest_parser(commands):
     parser = commands.add_parser("aadforest", help="active anomaly detection with a simulated expert (side experiment)")
     parser.set_defaults(func=cmd_aadforest)
-    _detection_args(parser, "aadforest", n_jobs_help="parallel experiments")
+    _detection_args(parser, "aadforest")
     parser.add_argument(
         "--contamination", type=float, default=aad.CONTAMINATION, help="anomalies in the pool per normal object"
     )

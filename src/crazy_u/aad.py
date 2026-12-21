@@ -178,10 +178,13 @@ def _experiment(model, normal_leaves, x_normal, anomaly_leaves, x_anomaly, known
     found_examples = is_anomaly[np.argsort(with_examples, kind="stable")[: max(TOP_K)]]
     with atomic_path(path) as tmp:
         np.savez(tmp, queried=queried, found=found, found_no_feedback=found_no_feedback, found_examples=found_examples)
+
+    def counts(hits):
+        return " / ".join(str(hits[:k].sum()) for k in TOP_K)
+
     logger.info(
-        f"{label}: done, anomalies in the first 100 / 1000: active {found[:100].sum()} / "
-        f"{found[:1000].sum()}, examples only {found_examples[:100].sum()} / {found_examples[:1000].sum()}, "
-        f"forest only {found_no_feedback[:100].sum()} / {found_no_feedback[:1000].sum()}"
+        f"{label}: done, anomalies in the first {' / '.join(map(str, TOP_K))}: active {counts(found)}, "
+        f"examples only {counts(found_examples)}, forest only {counts(found_no_feedback)}"
     )
 
 

@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 
-from crazy_u.detect import read_bootstrap
+from crazy_u.detect import PAPER_FRACTION, read_bootstrap, recall_metric
 
 CLASS_LABELS = {
     "clagn": "changing-look AGN",
@@ -53,11 +53,11 @@ FONTSIZE = 10
 
 
 def plot_recall(results_dir, path, baseline=None):
-    """Dot plot of the recall at 0.1% of the ordinary objects, drawn at its printed width: one
+    """Dot plot of the recall at PAPER_FRACTION (0.1%) of the ordinary objects, drawn at its printed width: one
     row per anomaly class; the first panel is the baseline value, each further panel OpSim -
     baseline (positive: more of the class found). Bars are +-1 sigma; markers are filled where
     a difference exceeds 2 sigma."""
-    value, sigma = recall_with_spread(results_dir, "recall_at_0.001_normals", baseline)
+    value, sigma = recall_with_spread(results_dir, recall_metric(PAPER_FRACTION), baseline)
     opsims = list(value.columns)
     classes = sorted(value.index, key=lambda c: value.loc[c, opsims[0]])
     style = {
@@ -111,7 +111,7 @@ def plot_recall(results_dir, path, baseline=None):
             ax.set_xlabel(r"$\Delta$ recall")
         axes[0].set_xlim(-0.04, 0.8)
         axes[0].set_xticks([0.0, 0.2, 0.4, 0.6])
-        axes[0].set_xlabel("recall at 0.1%")
+        axes[0].set_xlabel(f"recall at {PAPER_FRACTION:.1%}")
         axes[0].set_yticks(y)
         axes[0].set_yticklabels([CLASS_LABELS.get(c, c) for c in classes])
         path = Path(path)

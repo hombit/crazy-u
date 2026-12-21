@@ -11,7 +11,8 @@ light-curve's ``many`` parallelizes over objects with threads.
 
 Observations with null or NaN time, flux or error are dropped (some models give NaN fluxes
 where they are undefined, e.g. the LFBOT engine model long after the burst). Each row is one
-simulated object with at least one remaining observation (never observed objects are skipped): ``seed``, ``object_id``, ``model``, ``opsim``, ``is_uv_anomaly`` (``seed`` and
+simulated object with at least one remaining observation (never observed objects are skipped):
+``seed``, ``object_id``, ``model``, ``opsim``, ``is_uv_anomaly`` (``seed`` and
 ``object_id`` together identify an object within a model and OpSim), ``meta_*`` columns for
 selection cuts (observation and S/N > 5 detection counts per band: they describe the cadence,
 so they are not meant as anomaly-detection features), and float32 feature columns, listed by

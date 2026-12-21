@@ -5,10 +5,6 @@ right-hand side that re-reads the graph state and astropy constants at every ste
 light curve). Here the same ODE is solved once per object, from 0.5 * _ODE_START_S after t0,
 with plain-float constants, and its dense solution is cached for the other bands. It matches
 the parent's solver (tests/test_models.py).
-
-The subclass was first written to fix two bugs of lightcurvelynx 0.8.3: the SED scaled by R
-instead of R^2 (LFBOTs ~36 mag too faint), and the ODE starting from zero energy at the first
-requested time. lightcurvelynx 0.8.4, the version in uv.lock, fixes both.
 """
 
 import numpy as np

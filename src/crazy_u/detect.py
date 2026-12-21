@@ -70,6 +70,7 @@ SCORE_ID_COLUMNS = ("seed", "object_id", "model", "is_uv_anomaly")
 
 # Follow-up budgets: fractions of the normal objects flagged (the most anomalous-looking).
 NORMAL_FRACTIONS = (1e-4, 3e-4, 1e-3, 3e-3, 1e-2)
+PAPER_FRACTION = 1e-3  # the budget of the paper's figure: recall at 0.1% of the normals
 # Top of the ranked list (normals and anomalies together) an expert would look at.
 TOP_K = (100, 1000)
 # IsolationForest subsample sizes: one forest per value.
@@ -322,8 +323,8 @@ def run_classifier(
                 column[selected] = -probability
                 rows.append(_metric_row({"repeat": repeat}, anomaly_class, ranks, int((~y).sum())))
                 logger.info(
-                    f"{opsim_dir.name} / {anomaly_class} / repeat {repeat}: recall at 0.1% of normals "
-                    f"{rows[-1][recall_metric(1e-3)]:.3f}, rank of the 10th anomaly "
+                    f"{opsim_dir.name} / {anomaly_class} / repeat {repeat}: recall at {PAPER_FRACTION:.1%} of normals "
+                    f"{rows[-1][recall_metric(PAPER_FRACTION)]:.3f}, rank of the 10th anomaly "
                     f"{rows[-1]['log10_rank_top10']:.2f} (log10) of {len(y)}"
                 )
         return columns, rows

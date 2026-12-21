@@ -47,6 +47,12 @@ def test_anomaly_ranks_and_metrics():
     metrics = rank_metrics(ranks, 100)
     assert metrics["log10_rank_top1"] == 0.0 and np.isnan(metrics["log10_rank_top5"])
     assert np.isnan(metrics["log10_rank_top10"])
+    # Ties with normals count half: an anomaly tied with two normals is ranked 2 (1 + 2/2).
+    assert list(anomaly_ranks(np.array([0.0, 0.0, 1.0]), np.array([0.0]), ties="half")) == [2.0]
+
+
+def test_detection_features_exclude_absolute_times():
+    assert "bazin_fit_reference_time_r" not in detection_features()
 
 
 def test_isolation_forest_trained_on_normals(tmp_path):
@@ -69,7 +75,6 @@ def test_isolation_forest_trained_on_normals(tmp_path):
     (path,) = run_isolation_forest(tmp_path / "features", out, n_subsamples=(64, 256, 1024), n_trees=64)
     results = _results(out)
     assert read_settings(path)["seeds"] == [1, 2]
-    assert "bazin_fit_reference_time_r" not in detection_features()
     assert len(results) == 3 * 2 and sorted(results["n_subsamples"].unique()) == [64, 256, 1024]
     assert (results["n_normal"] == 4000).all() and (results["n_anomalies"] == 20).all()
     weird = results[results["anomaly_class"] == "weird"]
@@ -81,10 +86,7 @@ def test_isolation_forest_trained_on_normals(tmp_path):
         assert pickle.load(f)["n_subsamples"] == 256
 
 
-def test_classifier_and_ties(tmp_path):
-    # Ties with normals count half: an anomaly tied with two normals is ranked 2 (1 + 2/2).
-    assert list(anomaly_ranks(np.array([0.0, 0.0, 1.0]), np.array([0.0]), ties="half")) == [2.0]
-
+def test_classifier(tmp_path):
     rng = np.random.default_rng(1)
     frame = pd.concat(
         [
